@@ -7,7 +7,7 @@ from queue import Queue
 import traceback
 import time
 import markdown
-from nicegui import ui, background_tasks, app, context
+from nicegui import ui, app, context
 from rich import print
 import re
 from rag.formatter import build_reference_files, build_debug_html
@@ -814,7 +814,6 @@ def main():
                         icon="send",
                     ).props("flat round dense")
 
-            @background_tasks.await_on_shutdown
             async def send_message(
                 message=None,
                 query_mode: QueryMode = QueryMode.NORMAL,

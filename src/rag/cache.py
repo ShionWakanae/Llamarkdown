@@ -213,8 +213,11 @@ class AnswerCache:
                     emb,
                 )
 
-                # filter by presentation intent
+                # filter by presentation intent, like: brief vs detailed.
                 if cached_presentation != presentation_intent:
+                    continue
+                # filter by keyword. like: 中兴 vs 华为
+                if cached_query != retrieval_query:
                     continue
 
                 scored.append(
