@@ -7,13 +7,10 @@ from queue import Queue
 import traceback
 import time
 import markdown
-from nicegui import ui
-from nicegui import app
-from nicegui import context
+from nicegui import ui, background_tasks, app, context
 from rich import print
 import re
-from rag.formatter import build_reference_files
-from rag.formatter import build_debug_html
+from rag.formatter import build_reference_files, build_debug_html
 from utils.logger import logger
 from utils.settings import (
     settings,
@@ -684,7 +681,7 @@ def main():
                         """
                         flex: 1;
                         overflow-y: auto;
-                        background: #303030;
+                        background: #313131;
                         border: none;
                         border-radius: 8px;
                         padding: 12px;
@@ -817,6 +814,7 @@ def main():
                         icon="send",
                     ).props("flat round dense")
 
+            @background_tasks.await_on_shutdown
             async def send_message(
                 message=None,
                 query_mode: QueryMode = QueryMode.NORMAL,
@@ -918,7 +916,6 @@ def main():
                     got_answer = False
                     answer_source = ""
                     first_token = False
-                    first_trace = False
                     timing = {}
                     # background stream
                     queue = Queue()
@@ -1020,8 +1017,7 @@ def main():
                         (time.perf_counter() - streaming_start),
                         2,
                     )
-                    log("[WebUI] Answer completed")
-                    log("----------------")
+                    log("[WebUI] Answer completed ---")
                     log(
                         f"Retrieval: {timing.get('query_ms', 0)} ms, Answers: {timing.get('llm_ms', 0)} ms, Total: {timing.get('total_ms', 0)} ms",
                         False,
@@ -1237,13 +1233,22 @@ def login():
             ).props("flat round dense")
 
 
+async def cleanup():
+    print("准备关闭应用...")
+
+
+app.on_shutdown(cleanup)
+
 # run app
-ui.run(
-    host=settings.host,
-    port=settings.port,
-    title="企业知识库",
-    language="zh-CN",
-    storage_secret=settings.storage_secret,
-    reload=False,
-    dark=True,
-)
+try:
+    ui.run(
+        host=settings.host,
+        port=settings.port,
+        title="企业知识库",
+        language="zh-CN",
+        storage_secret=settings.storage_secret,
+        reload=False,
+        dark=True,
+    )
+except KeyboardInterrupt:
+    print("应用程序已关闭.")

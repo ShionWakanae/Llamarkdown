@@ -133,8 +133,7 @@ if __name__ == "__main__":
         (time.perf_counter() - streaming_start),
         2,
     )
-    log("[CLI] Answer completed")
-    log("----------------")
+    log("[CLI] Answer completed ---")
     log(
         f"Retrieval: {timing.get('query_ms', 0)} ms, Answer: {timing.get('llm_ms', 0)} ms, Total: {timing.get('total_ms', 0)} ms",
         False,
