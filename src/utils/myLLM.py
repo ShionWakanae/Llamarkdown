@@ -184,5 +184,6 @@ class MyLLM(CustomLLM):
             except Exception as e:
                 print("STREAM ERROR:", e)
                 print(traceback.format_exc())
+                raise
 
         return gen()
