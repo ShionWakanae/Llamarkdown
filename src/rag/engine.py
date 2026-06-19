@@ -396,7 +396,7 @@ Windows平台对比Linux平台，用表格展示
 
 class RagEngine:
     def __init__(self):
-        log(f"[Engine] Initializing...<{settings.llm_api_base}>")
+        log(f"[Engine] LLM provider: {settings.llm_api_base}")
         self._build_pipeline()
         self.navigator = QuestionNavigator()
         self.usage = UsageCollector()

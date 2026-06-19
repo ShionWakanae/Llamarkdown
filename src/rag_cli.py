@@ -142,7 +142,7 @@ if __name__ == "__main__":
     if answer_source != "dict":
         usage = service.get_token_usage()
         src = usage["rewrite"]["source"]
-        model = usage["rewrite"]["model"]
+        model = f"[bold bright_green]{usage['rewrite']['model']}[/]"
         log(
             f"Rewrite tokens in: {usage['rewrite']['prompt_tokens']:>5}, out:{usage['rewrite']['completion_tokens']:>5}, "
             + f"from: <{model if src == 'llm' else f'{model} [bold red]{src}[/]!!!'}>",
@@ -150,7 +150,7 @@ if __name__ == "__main__":
         )
         if answer_source == "llm":
             src = usage["answer"]["source"]
-            answer_model = usage["answer"]["model"]
+            answer_model = f"[bold bright_green]{usage['answer']['model']}[/]"
             log(
                 f"Answers tokens in: {usage['answer']['prompt_tokens']:>5}, "
                 + f"out:{usage['answer']['completion_tokens']:>5}, "
@@ -159,7 +159,7 @@ if __name__ == "__main__":
                 False,
             )
             log(
-                f"Total token usage: {usage['total']['total_tokens']:>5}",
+                f"Total token usage: {usage['total']['total_tokens']:>5}, done.",
                 False,
             )
 
