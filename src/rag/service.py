@@ -229,13 +229,13 @@ class RagService:
                 # handle <think></think> block as reasoning
                 if not think_start and "<think>" in token.lower():
                     think_start = True
-                if not think_end and "</think>" in token.lower():
-                    think_end = True
                 if think_start and not think_end:
                     yield {
                         "type": "reasoning",
                         "text": token,
                     }
+                    if "</think>" in token.lower():
+                        think_end = True
                     continue
                 got_answer = True
                 full_answer.append(token)
