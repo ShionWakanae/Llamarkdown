@@ -337,6 +337,7 @@ Windows平台对比Linux平台，用表格展示
             model = engine.extract_model_name(response, self.llm)
             engine.usage.set_rewrite(usage, source, model)
             text = response.text.strip()
+            text = text.rsplit("</think>", 1)[-1].strip()
             match = re.search(
                 r"\{.*\}",
                 text,

@@ -213,6 +213,8 @@ class RagService:
         got_answer = False
         full_answer = []
         llm_start = time.perf_counter()
+        think_start = False
+        think_end = False
         for chunk in response["stream"]:
             if isinstance(chunk, str):
                 token = chunk
@@ -224,6 +226,17 @@ class RagService:
                 )
 
             if token:
+                # handle <think></think> block as reasoning
+                if not think_start and "<think>" in token.lower():
+                    think_start = True
+                if not think_end and "</think>" in token.lower():
+                    think_end = True
+                if think_start and not think_end:
+                    yield {
+                        "type": "reasoning",
+                        "text": token,
+                    }
+                    continue
                 got_answer = True
                 full_answer.append(token)
                 yield {
