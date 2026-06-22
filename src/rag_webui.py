@@ -1025,21 +1025,21 @@ def main():
                     if answer_source != "dict":
                         usage = service.get_token_usage()
                         src = usage["rewrite"]["source"]
-                        model = f"[bold bright_green]{usage['rewrite']['model']}[/]"
+                        model = usage["rewrite"]["model"]
+                        model_log = f"[bold bright_green]{model}[/]"
                         log(
                             f"Rewrite tokens in: {usage['rewrite']['prompt_tokens']:>5}, out:{usage['rewrite']['completion_tokens']:>5}, "
-                            + f"from: <{model if src == 'llm' else f'{model} [bold red]{src}[/]!!!'}>",
+                            + f"from: <{model_log if src == 'llm' else f'{model_log} [bold red]{src}[/]!!!'}>",
                             False,
                         )
                         if answer_source == "llm":
                             src = usage["answer"]["source"]
-                            answer_model = (
-                                f"[bold bright_green]{usage['answer']['model']}[/]"
-                            )
+                            answer_model = usage["answer"]["model"]
+                            answer_model_log = f"[bold bright_green]{answer_model}[/]"
                             log(
                                 f"Answers tokens in: {usage['answer']['prompt_tokens']:>5}, "
                                 + f"out:{usage['answer']['completion_tokens']:>5}, "
-                                + f"from: <{answer_model if src == 'llm' else f'{answer_model} [bold red]{src}[/]!!!'}> "
+                                + f"from: <{answer_model_log if src == 'llm' else f'{answer_model_log} [bold red]{src}[/]!!!'}> "
                                 + f" <{round(int(usage['answer']['completion_tokens']) / streaming_s, 2)} tokens/s>",
                                 False,
                             )
