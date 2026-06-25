@@ -168,17 +168,20 @@ class MyLLM(CustomLLM):
         def gen() -> Generator[CompletionResponse, None, None]:
             try:
                 for chunk in stream:
-                    delta = ""
+                    delta = None
+                    text = ""
                     try:
                         if chunk.choices:
-                            delta = chunk.choices[0].delta.content or ""
+                            delta = chunk.choices[0].delta
+                            text = delta.content or ""
 
                     except Exception:
-                        delta = ""
+                        delta = None
+                        text = ""
 
                     yield CompletionResponse(
-                        text=delta,
-                        delta=delta,
+                        text=text,
+                        delta=text,
                         raw=chunk,
                     )
             except Exception as e:

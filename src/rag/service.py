@@ -221,7 +221,7 @@ class RagService:
             else:
                 token = getattr(
                     chunk,
-                    "delta",
+                    "text",
                     "",
                 )
 
@@ -243,6 +243,25 @@ class RagService:
                     "type": "token",
                     "text": token,
                 }
+            else:
+                raw = getattr(
+                    chunk,
+                    "raw",
+                    None,
+                )
+                if not raw.choices:
+                    continue
+                delta = raw.choices[0].delta
+                if delta:
+                    tmp_reasoning = ""
+                    if hasattr(delta, "reasoning_content") and delta.reasoning_content:
+                        tmp_reasoning = delta.reasoning_content
+                    if hasattr(delta, "reasoning") and delta.reasoning:
+                        tmp_reasoning = delta.reasoning
+                    yield {
+                        "type": "reasoning",
+                        "text": tmp_reasoning,
+                    }
 
         llm_ms = round(
             (time.perf_counter() - llm_start) * 1000,

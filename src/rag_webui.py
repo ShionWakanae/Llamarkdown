@@ -881,6 +881,7 @@ def main():
                                         "facebook", size="md"
                                     ).classes("mt-0 mb-0")
                                     assistant_answer_spinner.set_visibility(False)
+                                    assistant_reasoning = ui.markdown("")
                                     trace_expansion = ui.expansion("执行中……").style(
                                         "width: 100%; max-width: 100%; overflow-x: auto;"
                                     )
@@ -889,11 +890,10 @@ def main():
                                         trace_message_ui = ui.html().style(
                                             "width: 100%;"
                                         )
-                                    rendered_html = render_markdown_html("### 思考中")
                                     nonlocal message_id
                                     message_id += 1
                                     assistant_message = (
-                                        ui.html(rendered_html)
+                                        ui.html()
                                         .props(f"id=assistant-msg{message_id}")
                                         .style(
                                             """
@@ -933,6 +933,7 @@ def main():
 
                     # consume
                     accumulated = ""
+                    accumulated_reasoning = ""
                     trace_message_content = ""
                     streaming_start = time.perf_counter()
                     while True:
@@ -960,7 +961,14 @@ def main():
                                 assistant_message.content = rendered_html
                                 assistant_message.update()
                                 auto_scroll_chat(client)
-
+                        elif event["type"] == "reasoning":
+                            accumulated_reasoning += event["text"]
+                            if "\n" in accumulated_reasoning:
+                                assistant_reasoning.content = (
+                                    f"> {accumulated_reasoning}"
+                                )
+                                assistant_reasoning.update()
+                                accumulated_reasoning = ""
                         elif event["type"] == "trace":
                             trace_stage = event["stage"]
                             trace_message = event["message"]
@@ -1012,6 +1020,8 @@ def main():
                         partial_text += accumulated
                     trace_expansion.text = "执行过程"
                     trace_expansion.close()
+                    assistant_reasoning.content = ""
+                    assistant_reasoning.update()
                     streaming_s = round(
                         (time.perf_counter() - streaming_start),
                         2,
@@ -1160,6 +1170,8 @@ def main():
                         assistant_stage_spinner.delete()
                     if assistant_answer_spinner:
                         assistant_answer_spinner.delete()
+                    if assistant_reasoning:
+                        assistant_reasoning.delete()
                     auto_scroll_chat(client)
                     send_button.enable()
                     send_button.props(remove="loading")
