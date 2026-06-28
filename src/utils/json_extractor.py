@@ -2,7 +2,7 @@ import json
 import re
 
 
-def safe_extract_json_fields(text: str):
+def safe_extract_json_fields(text: str, fields: list[str]):
     # first try strict json
     bad_json = False
     try:
@@ -14,13 +14,6 @@ def safe_extract_json_fields(text: str):
 
     # fallback regex extract
     result = {}
-    fields = [
-        "question_type",
-        "retrieval_query",
-        "presentation_intent",
-        "user_intent",
-    ]
-
     for field in fields:
         # normal:
         # "field": "value"

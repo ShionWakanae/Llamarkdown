@@ -348,7 +348,13 @@ Windows平台对比Linux平台，用表格展示
                 raise ValueError("No JSON found")
 
             json_text = match.group(0)
-            data = safe_extract_json_fields(json_text)
+            fields = [
+                "question_type",
+                "retrieval_query",
+                "presentation_intent",
+                "user_intent",
+            ]
+            data = safe_extract_json_fields(json_text, fields)
             result = QueryAnalysis.model_validate(data)
             # print(result)
             return result
