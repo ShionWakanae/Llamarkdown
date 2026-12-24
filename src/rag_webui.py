@@ -855,7 +855,7 @@ def main():
                                                 ),
                                             )
 
-                alen = len(chat_scroll.default_slot.children)
+                alen = len(chat_history)
                 clear_badge.set_text(f"{alen}")
                 if alen == 0:
                     clear_badge.set_background_color("gray")
@@ -953,7 +953,7 @@ def main():
                     send_button.props("loading")
                     clear_menu_item.disable()
                     clear_menu_item.style("filter: grayscale(1);")
-                    clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
+                    clear_badge.set_text(f"{len(chat_history)}")
                     clear_badge.set_background_color("gray")
 
                     input_box.disable()
@@ -1339,7 +1339,7 @@ def main():
                     send_button.props(remove="loading")
                     clear_menu_item.enable()
                     clear_menu_item.style("filter: none;")
-                    clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
+                    clear_badge.set_text(f"{len(chat_history)}")
                     clear_badge.set_background_color("red")
                     input_box.enable()
 
