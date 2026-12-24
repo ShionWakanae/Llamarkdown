@@ -251,8 +251,26 @@ def build_highlighted_markdown(content, hits):
     return "\n".join(output)
 
 
+def client_is_alive(client) -> bool:
+    """client 是否仍连着浏览器。
+
+    NiceGUI 在浏览器断开超过 reconnect_timeout 后会删除 client；后台任务
+    若继续向已删除的 client 推 JS，会触发 "Client has been deleted but is
+    still being used" 告警。element.update() 自带保护，run_javascript 没有。
+    """
+    if client is None:
+        return False
+    # is_deleted 属性在新版 NiceGUI 才有，旧版回落私有字段
+    return not bool(getattr(client, "is_deleted", getattr(client, "_deleted", False)))
+
+
+def run_client_js(client, code: str) -> None:
+    if client_is_alive(client):
+        client.run_javascript(code)
+
+
 def auto_scroll_chat(client):
-    client.run_javascript("scrollToBottom()")
+    run_client_js(client, "scrollToBottom()")
 
 
 @ui.page("/")
@@ -448,7 +466,7 @@ def main():
                         width: 160px;
                         """
                     )
-                ui.run_javascript("""
+                run_client_js(context.client, """
                 setTimeout(() => {
                     document.getElementById("first-hit")
                         ?.scrollIntoView({
@@ -620,8 +638,8 @@ def main():
                 (
                     ui.button(
                         icon="keyboard_arrow_down",
-                        on_click=lambda: context.client.run_javascript(
-                            "scrollToBottom()"
+                        on_click=lambda: run_client_js(
+                            context.client, "scrollToBottom()"
                         ),
                     )
                     .classes("scroll-to-bottom-btn")
@@ -719,7 +737,7 @@ def main():
                                     ui.html(item["answer"]).props(
                                         f"id=assistant-msg{message_id}"
                                     ).style("width: 100%;")
-                                    context.client.run_javascript(f"""
+                                    run_client_js(context.client, f"""
                                     if (window.MathJax) {{
                                         const el = document.getElementById("assistant-msg{message_id}");
                                         MathJax.typesetPromise([el]);
@@ -1105,7 +1123,7 @@ def main():
                     rendered_html = render_markdown_html(partial_text)
                     assistant_message.content = rendered_html + footer
                     assistant_message.update()
-                    client.run_javascript(f"""
+                    run_client_js(client, f"""
                     if (window.MathJax) {{
                         const el = document.getElementById("assistant-msg{message_id}");
                         MathJax.typesetPromise([el]);
