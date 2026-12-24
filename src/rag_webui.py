@@ -419,25 +419,11 @@ def main():
             ui.button("否", on_click=on_no).props("flat dense size=sm icon='close'")
             ui.button("是", on_click=on_yes).props("dense size=sm icon='check'")
 
-    def show_file_preview(name, path, hits):
-        content = read_file_by_path(path)
-        highlighted_md = build_highlighted_markdown(
-            content,
-            hits,
-        )
-        highlighted_md = rewrite_image_paths(
-            highlighted_md,
-            path,
-        )
-        highlighted_html = render_markdown_html(
-            highlighted_md,
-            class_name="markdown-preview-light",
-            allow_mark=True,
-        )
-
-        with ui.dialog().props("maximized persistent") as dialog:
-            with ui.card().style(
-                """
+    # 复用单个预览 dialog，避免每次点击来源都累积 DOM 节点
+    current_pdf_path = None
+    with ui.dialog().props("maximized persistent") as preview_dialog:
+        with ui.card().style(
+            """
         width: 1280px;
         max-width: 92vw;
 
@@ -450,88 +436,110 @@ def main():
 
         padding: 16px;
         """
-            ):
+        ):
+            ui.button(
+                icon="close",
+                on_click=preview_dialog.close,
+            ).props("flat round dense").style(
+                """
+                position: absolute;
+                top: 16px;
+                right: 8px;
+                z-index: 10;
+                """
+            )
+
+            preview_title = ui.html().style("width: 100%;")
+
+            preview_pdf_btn = ui.button(
+                icon="picture_as_pdf",
+                text="请查看完整的原始文档获取更详细的信息",
+                on_click=lambda: (
+                    ui.navigate.to(current_pdf_path, new_tab=True)
+                    if current_pdf_path
+                    else None
+                ),
+            ).props("flat dense size=md")
+
+            preview_content = ui.html().classes("w-full").style(
+                """
+                flex: 1;
+                overflow-y: auto;
+                background: #eed;
+                border: 1px solid #d0d0d0;
+                border-radius: 8px;
+                padding: 8px;
+                color-scheme: light;
+                scrollbar-color: #999 #eed;
+                scrollbar-width: auto;
+                """
+            )
+
+            with ui.row().classes("w-full justify-center"):
                 ui.button(
+                    "关闭",
                     icon="close",
-                    on_click=dialog.close,
-                ).props("flat round dense").style(
+                    on_click=preview_dialog.close,
+                ).style(
                     """
-                    position: absolute;
-                    top: 16px;
-                    right: 8px;
-                    z-index: 10;
+                    width: 160px;
                     """
                 )
 
-                ui.html(f"""
-                <div>
-                    <div style="font-size:20px;font-weight:600;">
-                        《{html.escape(name)}》
-                    </div>
+    async def show_file_preview(name, path, hits):
+        nonlocal current_pdf_path
 
-                    <div style="
-                        color:#888;
-                        font-size:12px;
-                        margin-top:6px;
-                        margin-left:12px;
-                    ">
-                        智能助手回答时参考了本文档的 {len(hits)} 段内容，参考文本见高亮区域。
-                    </div>
-                </div>
-                """)
+        def build_preview_html():
+            content = read_file_by_path(path)
+            highlighted_md = build_highlighted_markdown(
+                content,
+                hits,
+            )
+            highlighted_md = rewrite_image_paths(
+                highlighted_md,
+                path,
+            )
+            return render_markdown_html(
+                highlighted_md,
+                class_name="markdown-preview-light",
+                allow_mark=True,
+            )
 
-                original_path = f"{settings.app_doc_path}\\{ORI_PDF_DIR}\\{name}.pdf"
-                web_path = f"/static/ori_pdf/{name}.pdf"
-                # print(original_path)
-                # print(Path(original_path).exists())
-                # print(web_path)
-                if original_path and Path(original_path).exists():
-                    # ui.link(
-                    #     "🔗查看原始文档",
-                    #     web_path,
-                    #     new_tab=True,
-                    # )
-                    ui.button(
-                        icon="picture_as_pdf",
-                        text="请查看完整的原始文档获取更详细的信息",
-                        on_click=lambda: ui.navigate.to(web_path, new_tab=True),
-                    ).props("flat dense size=md")
+        highlighted_html = await asyncio.to_thread(build_preview_html)
+        preview_title.content = f"""
+        <div>
+            <div style="font-size:20px;font-weight:600;">
+                《{html.escape(name)}》
+            </div>
 
-                ui.html(highlighted_html).classes("w-full").style(
-                    """
-                    flex: 1;
-                    overflow-y: auto;
-                    background: #eed;
-                    border: 1px solid #d0d0d0;
-                    border-radius: 8px;
-                    padding: 8px;
-                    color-scheme: light;
-                    scrollbar-color: #999 #eed;
-                    scrollbar-width: auto;
-                    """
-                )
-
-                with ui.row().classes("w-full justify-center"):
-                    ui.button(
-                        "关闭",
-                        icon="close",
-                        on_click=dialog.close,
-                    ).style(
-                        """
-                        width: 160px;
-                        """
-                    )
-                run_client_js(context.client, """
-                setTimeout(() => {
-                    document.getElementById("first-hit")
-                        ?.scrollIntoView({
-                            behavior: "smooth",
-                            block: "center"
-                        });
-                }, 500);
-                """)
-
-        dialog.open()
+            <div style="
+                color:#888;
+                font-size:12px;
+                margin-top:6px;
+                margin-left:12px;
+            ">
+                智能助手回答时参考了本文档的 {len(hits)} 段内容，参考文本见高亮区域。
+            </div>
+        </div>
+        """
+        original_path = f"{settings.app_doc_path}\\{ORI_PDF_DIR}\\{name}.pdf"
+        web_path = f"/static/ori_pdf/{name}.pdf"
+        current_pdf_path = web_path if Path(original_path).exists() else None
+        preview_pdf_btn.set_visibility(bool(current_pdf_path))
+        preview_content.content = highlighted_html
+        preview_title.update()
+        preview_pdf_btn.update()
+        preview_content.update()
+        run_client_js(context.client, """
+        setTimeout(() => {
+            document.getElementById("first-hit")
+                ?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "center"
+                });
+        }, 500);
+        """)
+        preview_dialog.open()
 
     message_id = 0
     # page
