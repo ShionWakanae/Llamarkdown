@@ -891,7 +891,16 @@ def main():
                 query_mode: QueryMode = QueryMode.NORMAL,
                 client=None,
             ):
+                # 提前初始化：异常若发生在 UI 创建前，except/finally 仍需可用
                 partial_text = ""
+                assistant_stage_spinner = None
+                assistant_answer_spinner = None
+                assistant_reasoning = None
+                assistant_message = None
+                trace_message_ui = None
+                trace_expansion = None
+                sources_container = None
+                action_container = None
                 try:
                     if client is None:
                         client = context.client
