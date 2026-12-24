@@ -74,7 +74,7 @@ My development environment uses `Python 3.10`. Newer Python versions have not be
 
 1. Clone the repository:
 ```shell
-git clone https://github.com/ShionWakanae/llamaIndexSample.git
+git clone https://github.com/ShionWakanae/Llamarkdown.git
 ```
 
 2. Create a virtual environment:
@@ -227,7 +227,7 @@ python .\src\rag_cli.py "your question"
 1. Start the WebUI service:
 
 ```shell
-python .\src\reg_webui.py
+python .\src\rag_webui.py
 ```
 
 2. Open your browser and visit:
@@ -290,7 +290,7 @@ More videos are continuously being uploaded. Please check the channel if needed.
 
 # License
 
-![license](https://img.shields.io/github/license/ShionWakanae/llamaIndexSample.svg "MIT license")
+![license](https://img.shields.io/github/license/ShionWakanae/Llamarkdown.svg "MIT license")
 
 > [!Important]
 > This project is licensed under the MIT License. You may use, modify, and distribute this project in accordance with the terms of the license.

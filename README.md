@@ -50,7 +50,7 @@
 1. 字典快速查询检索
    * 对于单个词语（单词）先进行毫秒级别的字典检索
    * 可用简单的语句同时检索多个关键字（比如：`CW和hold是什么？`,`IMPI IMPU IMSI MSISDN`）
-   * 字典未命中直接RAG，命中则询问是否继续RAGRAG检索（仅WEB）
+   * 字典未命中直接RAG，命中则询问是否继续RAG检索（仅WEB）
 1. 向量数据库检索
    * 可选在线或本地LLM，可配置大小LLM分别处理不同工作
    * 用户意图识别和关键字加强，提高召回精度，更好的回答方式
@@ -72,7 +72,7 @@
 我自己用的环境是`python 3.10`，没测试过新的python版本。
 
 1. 将仓库代码克隆到一个本地目录： 
-`git clone https://github.com/ShionWakanae/llamaIndexSample.git`
+`git clone https://github.com/ShionWakanae/Llamarkdown.git`
 1. 进入这个目录建立虚拟环境：`python -m venv venv`
 2. 激活虚拟环境：`.\venv\scripts\activate`
 3. 安装CUDA依赖：`pip install -r requirements_cuda.txt`  (如果使用CUDA加速)
@@ -172,7 +172,7 @@ python .\src\rag_cli.py '你的问题'
 ### 浏览器查询
 1. 启动WebUI服务。
 ``` shell
-python .\src\reg_webui.py
+python .\src\rag_webui.py
 ```
 2. 打开浏览器，访问`http://127.0.0.1:7860/` 发送问题进行知识库的查询。  
 页面下方输入框中输入问题，上方是聊天记录。  
@@ -215,7 +215,7 @@ PS: 手机平板也可访问。
 ![ChatGPT](https://img.shields.io/badge/OpenAI-ChatGPT-navy?logo=OpenAI)
 
 # 授权许可
-![license](https://img.shields.io/github/license/ShionWakanae/llamaIndexSample.svg "MIT license") 
+![license](https://img.shields.io/github/license/ShionWakanae/Llamarkdown.svg "MIT license") 
 
 > [!Important]
 > 本项目基于MIT许可证开源，您可以在遵守许可证条款的前提下自由使用、修改和分发本项目的代码。
