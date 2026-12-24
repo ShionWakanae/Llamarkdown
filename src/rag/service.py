@@ -2,6 +2,7 @@ import time
 import re
 import traceback
 from rag.engine import engine
+from rag.engine import UsageCollector
 from rag.dict import dict_engine
 from rag.cache import answer_cache
 from utils.logger import logger
@@ -82,12 +83,26 @@ def sanitize_query(query: str) -> str:
 
 class RagService:
     def get_token_usage(self):
-        return engine.usage.to_dict()
+        return engine.get_usage_snapshot()
 
     def stream_answer(
         self,
         question,
         query_mode=QueryMode.NORMAL,
+    ):
+        # 每次请求绑定独立 UsageCollector，避免多标签并发串味
+        usage = UsageCollector()
+        token = engine.bind_usage(usage)
+        try:
+            yield from self._stream_answer(question, query_mode, usage)
+        finally:
+            engine.unbind_usage(token)
+
+    def _stream_answer(
+        self,
+        question,
+        query_mode,
+        usage,
     ):
         total_start = time.perf_counter()
         log("[Service] Starting...")
@@ -152,9 +167,12 @@ class RagService:
                 }
 
         query_start = time.perf_counter()
-        engine.usage.reset()
+        usage.reset()
         response = None
         is_cached = False
+        last_retrieval_query = question
+        last_presentation_intent = ""
+        last_user_intent = ""
         for event in engine.query(question, query_mode):
             if event["type"] == "trace":
                 yield event
@@ -201,6 +219,18 @@ class RagService:
                     False,
                 )
                 response = event
+                last_retrieval_query = event.get(
+                    "last_retrieval_query",
+                    question,
+                )
+                last_presentation_intent = event.get(
+                    "last_presentation_intent",
+                    "",
+                )
+                last_user_intent = event.get(
+                    "last_user_intent",
+                    "",
+                )
                 break
         query_ms = round(
             (time.perf_counter() - query_start) * 1000,
@@ -314,6 +344,7 @@ class RagService:
             "llm_ms": llm_ms,
             "total_ms": total_ms,
             "retrieval": retrieval,
+            "usage": usage.to_dict(),
         }
 
         # final status
@@ -328,9 +359,9 @@ class RagService:
         if final_answer and (not is_cached) and engine.need_cache:
             try:
                 if answer_cache.save(
-                    retrieval_query=getattr(engine, "last_retrieval_query", question),
-                    presentation_intent=getattr(engine, "last_presentation_intent", ""),
-                    user_intent=getattr(engine, "last_user_intent", ""),
+                    retrieval_query=last_retrieval_query,
+                    presentation_intent=last_presentation_intent,
+                    user_intent=last_user_intent,
                     answer=final_answer,
                     source_nodes=response.get("source_nodes", []),
                 ):

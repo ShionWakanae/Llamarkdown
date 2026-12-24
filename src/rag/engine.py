@@ -1,4 +1,5 @@
 import re
+import contextvars
 import traceback
 import warnings
 import copy
@@ -407,9 +408,36 @@ class RagEngine:
         log(f"[Engine] LLM provider: {settings.llm_api_base}")
         self._build_pipeline()
         self.navigator = QuestionNavigator()
-        self.usage = UsageCollector()
+        self._usage_var = contextvars.ContextVar("rag_usage", default=None)
+        self._default_usage = UsageCollector()
+        self._last_usage = None
         self.need_cache = True
         log("[Engine] Ready")
+
+    @property
+    def usage(self):
+        collector = self._usage_var.get()
+        return collector if collector is not None else self._default_usage
+
+    @usage.setter
+    def usage(self, value):
+        self._default_usage = value
+
+    def bind_usage(self, collector: UsageCollector):
+        """在当前执行上下文绑定独立 UsageCollector，返回 reset token。"""
+        return self._usage_var.set(collector)
+
+    def unbind_usage(self, token):
+        collector = self._usage_var.get()
+        if collector is not None:
+            self._last_usage = collector.to_dict()
+        self._usage_var.reset(token)
+
+    def get_usage_snapshot(self):
+        collector = self._usage_var.get()
+        if collector is not None:
+            return collector.to_dict()
+        return self._last_usage or self._default_usage.to_dict()
 
     def extract_model_name(self, response, llm):
         raw = getattr(response, "raw", None)
@@ -998,6 +1026,9 @@ class RagEngine:
             "question_type": "RAG",
             "stream": stream,
             "source_nodes": nodes_selected,
+            "last_retrieval_query": self.last_retrieval_query,
+            "last_presentation_intent": self.last_presentation_intent,
+            "last_user_intent": self.last_user_intent,
         }
 
     def _rough_token_count(self, text: str) -> int:

@@ -1,9 +1,10 @@
 import sys
 import asyncio
 import datetime
+import html
 from pathlib import Path
 import threading
-from queue import Queue
+from queue import Empty, Queue
 import traceback
 import time
 import markdown
@@ -44,6 +45,9 @@ from rag.service import service  # noqa: E402
 
 log = logger.log
 
+# 以文件位置推导项目根，避免依赖启动时的当前工作目录
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 
 def get_speed_str(total_ms: float) -> str:
     if total_ms < 500:
@@ -75,17 +79,127 @@ def logout():
     ui.navigate.to("/login")
 
 
-app.add_static_files("/static/js", "./src/ui/js")
-app.add_static_files("/static/css", "./src/ui/css")
-app.add_static_files("/static/images", "./images")
+app.add_static_files("/static/js", str(PROJECT_ROOT / "src/ui/js"))
+app.add_static_files("/static/css", str(PROJECT_ROOT / "src/ui/css"))
+app.add_static_files("/static/images", str(PROJECT_ROOT / "images"))
 if settings.app_doc_path:
-    app.add_static_files("/static/ref_md", f"{settings.app_doc_path}/{REF_MD_DIR}")
-    app.add_static_files("/static/ori_pdf", f"{settings.app_doc_path}/{ORI_PDF_DIR}")
+    app.add_static_files("/static/ref_md", str(Path(settings.app_doc_path) / REF_MD_DIR))
+    app.add_static_files(
+        "/static/ori_pdf", str(Path(settings.app_doc_path) / ORI_PDF_DIR)
+    )
 
 
-def render_markdown_html(md_str: str, class_name: str = "final-markdown") -> str:
+_UNSAFE_URL_RE = re.compile(
+    r'(?<![\w-])(?P<attr>href|src)\s*=\s*(?P<q>["\'])(?P<url>.*?)(?P=q)',
+    re.IGNORECASE | re.DOTALL,
+)
+_EVENT_ATTR_RE = re.compile(
+    r'\s+on[a-z]+\s*=\s*(["\']).*?\1',
+    re.IGNORECASE | re.DOTALL,
+)
+_UNSAFE_TAG_RE = re.compile(
+    r'<\s*/?\s*(?:script|iframe|object|embed|link|meta|base|form)\b[^>]*>',
+    re.IGNORECASE,
+)
+# 仅还原 build_highlighted_markdown 自己生成的固定高亮标签
+_MARK_TAG_RE = re.compile(
+    r"&lt;(/?mark(?:\s+id=(?:\"first-hit\"|'first-hit'))?\s*/?)&gt;",
+    re.IGNORECASE,
+)
+# Docling 转出的 Markdown 常含 &lt; &gt; 等合法实体，避免二次编码
+_HTML_ENTITY_RE = re.compile(
+    r"&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,31});"
+)
+
+
+_FENCE_OPEN_RE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})(.*)$")
+_INLINE_CODE_RE = re.compile(r"(?<!\\)(`+)(.+?)(?<!`)\1(?!`)")
+
+
+def _escape_preserving_entities(text: str) -> str:
+    """转义裸 HTML 字符，保留已有合法实体。"""
+    parts = []
+    pos = 0
+    for match in _HTML_ENTITY_RE.finditer(text):
+        parts.append(html.escape(text[pos : match.start()], quote=False))
+        parts.append(match.group(0))
+        pos = match.end()
+    parts.append(html.escape(text[pos:], quote=False))
+    return "".join(parts)
+
+
+def _protect_code_spans(text: str):
+    """暂存代码围栏与行内代码；这些区域由 Markdown 扩展自行转义，避免二次编码。"""
+    prefix = "LLAMARKDOWNCODEPLACEHOLDER"
+    while prefix in text:
+        prefix += "X"
+    placeholders = {}
+
+    def stash(raw: str) -> str:
+        token = f"{prefix}{len(placeholders)}Z"
+        placeholders[token] = raw
+        return token
+
+    lines = text.splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        open_match = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+        if open_match and open_match.group(2):
+            marker = open_match.group(2)
+            fence_char, fence_len = marker[0], len(marker)
+            block = [line]
+            i += 1
+            while i < len(lines):
+                block.append(lines[i])
+                close_match = _FENCE_OPEN_RE.match(lines[i].rstrip("\r\n"))
+                if (
+                    close_match
+                    and close_match.group(2)
+                    and close_match.group(2)[0] == fence_char
+                    and len(close_match.group(2)) >= fence_len
+                    and not close_match.group(3).strip()
+                ):
+                    i += 1
+                    break
+                i += 1
+            out.append(stash("".join(block)))
+        else:
+            out.append(_INLINE_CODE_RE.sub(lambda m: stash(m.group(0)), line))
+            i += 1
+    return "".join(out), placeholders
+
+
+def _sanitize_rendered_html(rendered_html: str) -> str:
+    """对渲染后的 HTML 消毒，仅拦截 XSS 向量，保留 Markdown 生成的标签。"""
+    text = rendered_html or ""
+
+    def replace_url(match):
+        url = match.group("url")
+        if re.match(r"^\s*(?:javascript|vbscript|data)\s*:", url, re.IGNORECASE):
+            return f'{match.group("attr")}={match.group("q")}#{match.group("q")}'
+        return match.group(0)
+
+    text = _UNSAFE_URL_RE.sub(replace_url, text)
+    text = _EVENT_ATTR_RE.sub("", text)
+    return _UNSAFE_TAG_RE.sub("", text)
+
+
+def render_markdown_html(
+    md_str: str,
+    class_name: str = "final-markdown",
+    allow_mark: bool = False,
+) -> str:
+    # 先暂存代码区域（由 Markdown 自行转义），再转义正文（文档/LLM 输出/历史均可能是数据源）
+    protected, placeholders = _protect_code_spans(md_str or "")
+    escaped = _escape_preserving_entities(protected)
+    if allow_mark:
+        escaped = _MARK_TAG_RE.sub(lambda m: "<" + m.group(1) + ">", escaped)
+    for token, raw in placeholders.items():
+        escaped = escaped.replace(token, raw)
     rendered_html = markdown.markdown(
-        md_str,
+        escaped,
         extensions=[
             "fenced_code",
             "tables",
@@ -95,6 +209,8 @@ def render_markdown_html(md_str: str, class_name: str = "final-markdown") -> str
             "pymdownx.mark",
         ],
     )
+    # Markdown 自身生成的 javascript:/data: 链接不会被转义挡住
+    rendered_html = _sanitize_rendered_html(rendered_html)
     return f"""
             <div class="{class_name}">
                 {rendered_html}
@@ -251,14 +367,59 @@ def build_highlighted_markdown(content, hits):
     return "\n".join(output)
 
 
+def client_is_alive(client) -> bool:
+    """client 是否仍连着浏览器。
+
+    NiceGUI 在浏览器断开超过 reconnect_timeout 后会删除 client；后台任务
+    若继续向已删除的 client 推 JS，会触发 "Client has been deleted but is
+    still being used" 告警。element.update() 自带保护，run_javascript 没有。
+    """
+    if client is None:
+        return False
+    # is_deleted 属性在新版 NiceGUI 才有，旧版回落私有字段
+    return not bool(getattr(client, "is_deleted", getattr(client, "_deleted", False)))
+
+
+def run_client_js(client, code: str) -> None:
+    if client_is_alive(client):
+        client.run_javascript(code)
+
+
 def auto_scroll_chat(client):
-    client.run_javascript("scrollToBottom()")
+    run_client_js(client, "scrollToBottom()")
 
 
 @ui.page("/")
 def main():
     auth_guard()
     chat_history = app.storage.user.setdefault("chat_history", [])
+    # 保存后台任务强引用，避免被 GC；异常在 done_callback 中显式记录
+    background_tasks = set()
+
+    def on_background_done(task):
+        background_tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log(f"[WebUI] 后台任务异常: {exc}")
+            print(
+                "".join(
+                    traceback.format_exception(
+                        type(exc), exc, exc.__traceback__
+                    )
+                )
+            )
+
+    def spawn_background_task(coro):
+        task = asyncio.create_task(coro)
+        background_tasks.add(task)
+        task.add_done_callback(on_background_done)
+        return task
+    # 限制会话历史条数，避免页面加载全量重建与 storage 无限膨胀
+    MAX_HISTORY = 50
+    if len(chat_history) > MAX_HISTORY:
+        del chat_history[:-MAX_HISTORY]
 
     def clear_chat():
         chat_history.clear()
@@ -307,7 +468,7 @@ def main():
             def on_yes():
                 container.clear()
                 container.delete()
-                asyncio.create_task(
+                spawn_background_task(
                     send_message(
                         question,
                         query_mode=QueryMode.CONFIRM_RAG,
@@ -332,7 +493,7 @@ def main():
             def on_yes():
                 container.clear()
                 container.delete()
-                asyncio.create_task(
+                spawn_background_task(
                     send_message(
                         f"'{question}'",
                         query_mode=QueryMode.QUOTED,
@@ -347,24 +508,11 @@ def main():
             ui.button("否", on_click=on_no).props("flat dense size=sm icon='close'")
             ui.button("是", on_click=on_yes).props("dense size=sm icon='check'")
 
-    def show_file_preview(name, path, hits):
-        content = read_file_by_path(path)
-        highlighted_md = build_highlighted_markdown(
-            content,
-            hits,
-        )
-        highlighted_md = rewrite_image_paths(
-            highlighted_md,
-            path,
-        )
-        highlighted_html = render_markdown_html(
-            highlighted_md,
-            class_name="markdown-preview-light",
-        )
-
-        with ui.dialog().props("maximized persistent") as dialog:
-            with ui.card().style(
-                """
+    # 复用单个预览 dialog，避免每次点击来源都累积 DOM 节点
+    current_pdf_path = None
+    with ui.dialog().props("maximized persistent") as preview_dialog:
+        with ui.card().style(
+            """
         width: 1280px;
         max-width: 92vw;
 
@@ -377,88 +525,116 @@ def main():
 
         padding: 16px;
         """
-            ):
+        ):
+            ui.button(
+                icon="close",
+                on_click=preview_dialog.close,
+            ).props("flat round dense").style(
+                """
+                position: absolute;
+                top: 16px;
+                right: 8px;
+                z-index: 10;
+                """
+            )
+
+            preview_title = ui.html().style("width: 100%;")
+
+            preview_pdf_btn = ui.button(
+                icon="picture_as_pdf",
+                text="请查看完整的原始文档获取更详细的信息",
+                on_click=lambda: (
+                    ui.navigate.to(current_pdf_path, new_tab=True)
+                    if current_pdf_path
+                    else None
+                ),
+            ).props("flat dense size=md")
+
+            preview_content = ui.html().classes("w-full").style(
+                """
+                flex: 1;
+                overflow-y: auto;
+                background: #eed;
+                border: 1px solid #d0d0d0;
+                border-radius: 8px;
+                padding: 8px;
+                color-scheme: light;
+                scrollbar-color: #999 #eed;
+                scrollbar-width: auto;
+                """
+            )
+
+            with ui.row().classes("w-full justify-center"):
                 ui.button(
+                    "关闭",
                     icon="close",
-                    on_click=dialog.close,
-                ).props("flat round dense").style(
+                    on_click=preview_dialog.close,
+                ).style(
                     """
-                    position: absolute;
-                    top: 16px;
-                    right: 8px;
-                    z-index: 10;
+                    width: 160px;
                     """
                 )
 
-                ui.html(f"""
-                <div>
-                    <div style="font-size:20px;font-weight:600;">
-                        《{name}》
-                    </div>
+    async def show_file_preview(name, path, hits):
+        nonlocal current_pdf_path
 
-                    <div style="
-                        color:#888;
-                        font-size:12px;
-                        margin-top:6px;
-                        margin-left:12px;
-                    ">
-                        智能助手回答时参考了本文档的 {len(hits)} 段内容，参考文本见高亮区域。
-                    </div>
-                </div>
-                """)
+        def build_preview_html():
+            content = read_file_by_path(path)
+            highlighted_md = build_highlighted_markdown(
+                content,
+                hits,
+            )
+            highlighted_md = rewrite_image_paths(
+                highlighted_md,
+                path,
+            )
+            return render_markdown_html(
+                highlighted_md,
+                class_name="markdown-preview-light",
+                allow_mark=True,
+            )
 
-                original_path = f"{settings.app_doc_path}\\{ORI_PDF_DIR}\\{name}.pdf"
-                web_path = f"/static/ori_pdf/{name}.pdf"
-                # print(original_path)
-                # print(Path(original_path).exists())
-                # print(web_path)
-                if original_path and Path(original_path).exists():
-                    # ui.link(
-                    #     "🔗查看原始文档",
-                    #     web_path,
-                    #     new_tab=True,
-                    # )
-                    ui.button(
-                        icon="picture_as_pdf",
-                        text="请查看完整的原始文档获取更详细的信息",
-                        on_click=lambda: ui.navigate.to(web_path, new_tab=True),
-                    ).props("flat dense size=md")
+        highlighted_html = await asyncio.to_thread(build_preview_html)
+        preview_title.content = f"""
+        <div>
+            <div style="font-size:20px;font-weight:600;">
+                《{html.escape(name)}》
+            </div>
 
-                ui.html(highlighted_html).classes("w-full").style(
-                    """
-                    flex: 1;
-                    overflow-y: auto;
-                    background: #eed;
-                    border: 1px solid #d0d0d0;
-                    border-radius: 8px;
-                    padding: 8px;
-                    color-scheme: light;
-                    scrollbar-color: #999 #eed;
-                    scrollbar-width: auto;
-                    """
-                )
-
-                with ui.row().classes("w-full justify-center"):
-                    ui.button(
-                        "关闭",
-                        icon="close",
-                        on_click=dialog.close,
-                    ).style(
-                        """
-                        width: 160px;
-                        """
-                    )
-                ui.run_javascript("""
-                setTimeout(() => {
-                    document.getElementById("first-hit")
-                        ?.scrollIntoView({
-                            behavior: "smooth",
-                            block: "center"
-                        });
-                }, 500);
-                """)
-
-        dialog.open()
+            <div style="
+                color:#888;
+                font-size:12px;
+                margin-top:6px;
+                margin-left:12px;
+            ">
+                智能助手回答时参考了本文档的 {len(hits)} 段内容，参考文本见高亮区域。
+            </div>
+        </div>
+        """
+        original_path = (
+            Path(settings.app_doc_path) / ORI_PDF_DIR / f"{name}.pdf"
+            if settings.app_doc_path
+            else None
+        )
+        web_path = f"/static/ori_pdf/{name}.pdf"
+        current_pdf_path = (
+            web_path if original_path and original_path.exists() else None
+        )
+        preview_pdf_btn.set_visibility(bool(current_pdf_path))
+        preview_content.content = highlighted_html
+        preview_title.update()
+        preview_pdf_btn.update()
+        preview_content.update()
+        run_client_js(context.client, """
+        setTimeout(() => {
+            document.getElementById("first-hit")
+                ?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "center"
+                });
+        }, 500);
+        """)
+        preview_dialog.open()
 
     message_id = 0
     # page
@@ -620,8 +796,8 @@ def main():
                 (
                     ui.button(
                         icon="keyboard_arrow_down",
-                        on_click=lambda: context.client.run_javascript(
-                            "scrollToBottom()"
+                        on_click=lambda: run_client_js(
+                            context.client, "scrollToBottom()"
                         ),
                     )
                     .classes("scroll-to-bottom-btn")
@@ -713,15 +889,18 @@ def main():
                                     with ui.expansion("执行过程").style(
                                         "width: 100%; max-width: 100%; overflow-x: auto;"
                                     ):
-                                        ui.html(item.get("trace", "")).style(
-                                            "width: 100%;"
-                                        )
-                                    ui.html(item["answer"]).props(
+                                        ui.html(
+                                            _sanitize_rendered_html(
+                                                item.get("trace", "")
+                                            )
+                                        ).style("width: 100%;")
+                                    ui.html(
+                                        _sanitize_rendered_html(item["answer"])
+                                    ).props(
                                         f"id=assistant-msg{message_id}"
                                     ).style("width: 100%;")
-                                    context.client.run_javascript(f"""
+                                    run_client_js(context.client, f"""
                                     if (window.MathJax) {{
-                                        MathJax.typesetPromise();
                                         const el = document.getElementById("assistant-msg{message_id}");
                                         MathJax.typesetPromise([el]);
                                     }}
@@ -748,7 +927,7 @@ def main():
                                                 ),
                                             )
 
-                alen = len(chat_scroll.default_slot.children)
+                alen = len(chat_history)
                 clear_badge.set_text(f"{alen}")
                 if alen == 0:
                     clear_badge.set_background_color("gray")
@@ -819,7 +998,18 @@ def main():
                 query_mode: QueryMode = QueryMode.NORMAL,
                 client=None,
             ):
+                # 提前初始化：异常若发生在 UI 创建前，except/finally 仍需可用
                 partial_text = ""
+                assistant_stage_spinner = None
+                assistant_answer_spinner = None
+                assistant_reasoning = None
+                assistant_message = None
+                trace_message_ui = None
+                trace_expansion = None
+                sources_container = None
+                action_container = None
+                queue = None
+                stop_event = None
                 try:
                     if client is None:
                         client = context.client
@@ -835,7 +1025,7 @@ def main():
                     send_button.props("loading")
                     clear_menu_item.disable()
                     clear_menu_item.style("filter: grayscale(1);")
-                    clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
+                    clear_badge.set_text(f"{len(chat_history)}")
                     clear_badge.set_background_color("gray")
 
                     input_box.disable()
@@ -917,14 +1107,27 @@ def main():
                     first_token = False
                     timing = {}
                     # background stream
-                    queue = Queue()
+                    queue = Queue(maxsize=200)
+                    stop_event = threading.Event()
 
                     def worker():
                         try:
                             for event in service.stream_answer(message, query_mode):
+                                if stop_event.is_set():
+                                    return
                                 queue.put(event)
+                        except Exception as e:
+                            if not stop_event.is_set():
+                                queue.put(
+                                    {
+                                        "type": "error",
+                                        "message": str(e),
+                                        "traceback": traceback.format_exc(),
+                                    }
+                                )
                         finally:
-                            queue.put(None)
+                            if not stop_event.is_set():
+                                queue.put(None)
 
                     threading.Thread(
                         target=worker,
@@ -933,6 +1136,7 @@ def main():
 
                     # consume
                     accumulated = ""
+                    last_flush = time.monotonic()
                     accumulated_reasoning = ""
                     trace_message_content = ""
                     streaming_start = time.perf_counter()
@@ -940,9 +1144,25 @@ def main():
                         event = await asyncio.to_thread(queue.get)
                         if event is None:
                             break
+                        if not client_is_alive(client):
+                            stop_event.set()
+                            return
+
+                        # stream error (worker exception)
+                        if event["type"] == "error":
+                            log(f"[WebUI] Stream error: {event['message']}")
+                            print(event.get("traceback", ""))
+                            if accumulated:
+                                partial_text += accumulated
+                                accumulated = ""
+                            partial_text += (
+                                f"  \n  \n  `📛出现了错误：{event['message']}`！"
+                            )
+                            got_answer = True
+                            continue
 
                         # token
-                        if event["type"] == "token":
+                        elif event["type"] == "token":
                             got_answer = True
                             if not first_token:
                                 log("[WebUI] Streaming...")
@@ -955,12 +1175,15 @@ def main():
                                     assistant_answer_spinner.set_visibility(True)
                             accumulated += event["text"]
                             if "\n" in accumulated or len(accumulated) > 23:
-                                partial_text += accumulated
-                                accumulated = ""
-                                rendered_html = render_markdown_html(partial_text)
-                                assistant_message.content = rendered_html
-                                assistant_message.update()
-                                auto_scroll_chat(client)
+                                now = time.monotonic()
+                                if now - last_flush >= 0.2:
+                                    partial_text += accumulated
+                                    accumulated = ""
+                                    rendered_html = render_markdown_html(partial_text)
+                                    assistant_message.content = rendered_html
+                                    assistant_message.update()
+                                    auto_scroll_chat(client)
+                                    last_flush = now
                         elif event["type"] == "reasoning":
                             accumulated_reasoning += event["text"]
                             if "\n" in accumulated_reasoning:
@@ -994,7 +1217,7 @@ def main():
                         elif event["type"] == "debug":
                             timing = event
                             debug_html = build_debug_html(event)
-                            debug_panel.content = debug_html
+                            debug_panel.content = _sanitize_rendered_html(debug_html)
                             debug_panel.update()
                             switch_debug.set_enabled(True)
 
@@ -1033,7 +1256,7 @@ def main():
                     )
                     answer_model = ""
                     if answer_source != "dict":
-                        usage = service.get_token_usage()
+                        usage = timing.get("usage") or service.get_token_usage()
                         src = usage["rewrite"]["source"]
                         model = usage["rewrite"]["model"]
                         model_log = f"[bold bright_green]{model}[/]"
@@ -1100,11 +1323,12 @@ def main():
                         </div>
                     """
                     rendered_html = render_markdown_html(partial_text)
-                    assistant_message.content = rendered_html + footer
+                    assistant_message.content = _sanitize_rendered_html(
+                        rendered_html + footer
+                    )
                     assistant_message.update()
-                    client.run_javascript(f"""
+                    run_client_js(client, f"""
                     if (window.MathJax) {{
-                        MathJax.typesetPromise();
                         const el = document.getElementById("assistant-msg{message_id}");
                         MathJax.typesetPromise([el]);
                     }}
@@ -1155,6 +1379,8 @@ def main():
                         if sources_container:
                             sources_container.delete()
                     chat_history.append(history_item)
+                    if len(chat_history) > MAX_HISTORY:
+                        del chat_history[:-MAX_HISTORY]
 
                 except Exception as e:
                     partial_text += f"  \n  \n  `📛出现了错误：{str(e)}`！"
@@ -1166,6 +1392,14 @@ def main():
                         assistant_message.content = rendered_html
                         assistant_message.update()
                 finally:
+                    if stop_event is not None:
+                        stop_event.set()
+                    if queue is not None:
+                        while True:
+                            try:
+                                queue.get_nowait()
+                            except Empty:
+                                break
                     if assistant_stage_spinner:
                         assistant_stage_spinner.delete()
                     if assistant_answer_spinner:
@@ -1177,7 +1411,7 @@ def main():
                     send_button.props(remove="loading")
                     clear_menu_item.enable()
                     clear_menu_item.style("filter: none;")
-                    clear_badge.set_text(f"{len(chat_scroll.default_slot.children)}")
+                    clear_badge.set_text(f"{len(chat_history)}")
                     clear_badge.set_background_color("red")
                     input_box.enable()
 
@@ -1199,6 +1433,14 @@ def login():
         return
 
     def try_login():
+        # 非本机监听时禁止空凭据登录，避免认证被空表单绕过
+        if not settings.local_only and not (username.value and password.value):
+            ui.notify(
+                "非本机访问必须输入 .env 中配置的用户名和密码",
+                color="negative",
+                position="center",
+            )
+            return
         if (
             username.value == settings.webui_username
             and password.value == settings.webui_password
