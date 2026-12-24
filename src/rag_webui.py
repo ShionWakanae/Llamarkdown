@@ -45,6 +45,9 @@ from rag.service import service  # noqa: E402
 
 log = logger.log
 
+# 以文件位置推导项目根，避免依赖启动时的当前工作目录
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 
 def get_speed_str(total_ms: float) -> str:
     if total_ms < 500:
@@ -76,12 +79,14 @@ def logout():
     ui.navigate.to("/login")
 
 
-app.add_static_files("/static/js", "./src/ui/js")
-app.add_static_files("/static/css", "./src/ui/css")
-app.add_static_files("/static/images", "./images")
+app.add_static_files("/static/js", str(PROJECT_ROOT / "src/ui/js"))
+app.add_static_files("/static/css", str(PROJECT_ROOT / "src/ui/css"))
+app.add_static_files("/static/images", str(PROJECT_ROOT / "images"))
 if settings.app_doc_path:
-    app.add_static_files("/static/ref_md", f"{settings.app_doc_path}/{REF_MD_DIR}")
-    app.add_static_files("/static/ori_pdf", f"{settings.app_doc_path}/{ORI_PDF_DIR}")
+    app.add_static_files("/static/ref_md", str(Path(settings.app_doc_path) / REF_MD_DIR))
+    app.add_static_files(
+        "/static/ori_pdf", str(Path(settings.app_doc_path) / ORI_PDF_DIR)
+    )
 
 
 _UNSAFE_URL_RE = re.compile(
@@ -1271,6 +1276,14 @@ def login():
         return
 
     def try_login():
+        # 非本机监听时禁止空凭据登录，避免认证被空表单绕过
+        if not settings.local_only and not (username.value and password.value):
+            ui.notify(
+                "非本机访问必须输入 .env 中配置的用户名和密码",
+                color="negative",
+                position="center",
+            )
+            return
         if (
             username.value == settings.webui_username
             and password.value == settings.webui_password
