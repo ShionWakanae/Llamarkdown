@@ -106,6 +106,22 @@ _MARK_TAG_RE = re.compile(
     r"&lt;(/?mark(?:\s+id=(?:\"first-hit\"|'first-hit'))?\s*/?)&gt;",
     re.IGNORECASE,
 )
+# Docling 转出的 Markdown 常含 &lt; &gt; 等合法实体，避免二次编码
+_HTML_ENTITY_RE = re.compile(
+    r"&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,31});"
+)
+
+
+def _escape_preserving_entities(text: str) -> str:
+    """转义裸 HTML 字符，保留已有合法实体。"""
+    parts = []
+    pos = 0
+    for match in _HTML_ENTITY_RE.finditer(text):
+        parts.append(html.escape(text[pos : match.start()], quote=False))
+        parts.append(match.group(0))
+        pos = match.end()
+    parts.append(html.escape(text[pos:], quote=False))
+    return "".join(parts)
 
 
 def _sanitize_rendered_html(rendered_html: str) -> str:
@@ -129,7 +145,7 @@ def render_markdown_html(
     allow_mark: bool = False,
 ) -> str:
     # 先转义原始输入（文档、LLM 输出、会话历史都可能是数据源）
-    escaped = html.escape(md_str or "", quote=False)
+    escaped = _escape_preserving_entities(md_str or "")
     if allow_mark:
         escaped = _MARK_TAG_RE.sub(lambda m: "<" + m.group(1) + ">", escaped)
     rendered_html = markdown.markdown(
