@@ -112,6 +112,10 @@ _HTML_ENTITY_RE = re.compile(
 )
 
 
+_FENCE_OPEN_RE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})(.*)$")
+_INLINE_CODE_RE = re.compile(r"(?<!\\)(`+)(.+?)(?<!`)\1(?!`)")
+
+
 def _escape_preserving_entities(text: str) -> str:
     """转义裸 HTML 字符，保留已有合法实体。"""
     parts = []
@@ -122,6 +126,49 @@ def _escape_preserving_entities(text: str) -> str:
         pos = match.end()
     parts.append(html.escape(text[pos:], quote=False))
     return "".join(parts)
+
+
+def _protect_code_spans(text: str):
+    """暂存代码围栏与行内代码；这些区域由 Markdown 扩展自行转义，避免二次编码。"""
+    prefix = "LLAMARKDOWNCODEPLACEHOLDER"
+    while prefix in text:
+        prefix += "X"
+    placeholders = {}
+
+    def stash(raw: str) -> str:
+        token = f"{prefix}{len(placeholders)}Z"
+        placeholders[token] = raw
+        return token
+
+    lines = text.splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        open_match = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+        if open_match and open_match.group(2):
+            marker = open_match.group(2)
+            fence_char, fence_len = marker[0], len(marker)
+            block = [line]
+            i += 1
+            while i < len(lines):
+                block.append(lines[i])
+                close_match = _FENCE_OPEN_RE.match(lines[i].rstrip("\r\n"))
+                if (
+                    close_match
+                    and close_match.group(2)
+                    and close_match.group(2)[0] == fence_char
+                    and len(close_match.group(2)) >= fence_len
+                    and not close_match.group(3).strip()
+                ):
+                    i += 1
+                    break
+                i += 1
+            out.append(stash("".join(block)))
+        else:
+            out.append(_INLINE_CODE_RE.sub(lambda m: stash(m.group(0)), line))
+            i += 1
+    return "".join(out), placeholders
 
 
 def _sanitize_rendered_html(rendered_html: str) -> str:
@@ -144,10 +191,13 @@ def render_markdown_html(
     class_name: str = "final-markdown",
     allow_mark: bool = False,
 ) -> str:
-    # 先转义原始输入（文档、LLM 输出、会话历史都可能是数据源）
-    escaped = _escape_preserving_entities(md_str or "")
+    # 先暂存代码区域（由 Markdown 自行转义），再转义正文（文档/LLM 输出/历史均可能是数据源）
+    protected, placeholders = _protect_code_spans(md_str or "")
+    escaped = _escape_preserving_entities(protected)
     if allow_mark:
         escaped = _MARK_TAG_RE.sub(lambda m: "<" + m.group(1) + ">", escaped)
+    for token, raw in placeholders.items():
+        escaped = escaped.replace(token, raw)
     rendered_html = markdown.markdown(
         escaped,
         extensions=[
