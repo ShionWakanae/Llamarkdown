@@ -1,6 +1,7 @@
 import sys
 import asyncio
 import datetime
+import html
 from pathlib import Path
 import threading
 from queue import Queue
@@ -83,9 +84,51 @@ if settings.app_doc_path:
     app.add_static_files("/static/ori_pdf", f"{settings.app_doc_path}/{ORI_PDF_DIR}")
 
 
-def render_markdown_html(md_str: str, class_name: str = "final-markdown") -> str:
+_UNSAFE_URL_RE = re.compile(
+    r'(?<![\w-])(?P<attr>href|src)\s*=\s*(?P<q>["\'])(?P<url>.*?)(?P=q)',
+    re.IGNORECASE | re.DOTALL,
+)
+_EVENT_ATTR_RE = re.compile(
+    r'\s+on[a-z]+\s*=\s*(["\']).*?\1',
+    re.IGNORECASE | re.DOTALL,
+)
+_UNSAFE_TAG_RE = re.compile(
+    r'<\s*/?\s*(?:script|iframe|object|embed|link|meta|base|form)\b[^>]*>',
+    re.IGNORECASE,
+)
+# 仅还原 build_highlighted_markdown 自己生成的固定高亮标签
+_MARK_TAG_RE = re.compile(
+    r"&lt;(/?mark(?:\s+id=(?:\"first-hit\"|'first-hit'))?\s*/?)&gt;",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_rendered_html(rendered_html: str) -> str:
+    """对渲染后的 HTML 消毒，仅拦截 XSS 向量，保留 Markdown 生成的标签。"""
+    text = rendered_html or ""
+
+    def replace_url(match):
+        url = match.group("url")
+        if re.match(r"^\s*(?:javascript|vbscript|data)\s*:", url, re.IGNORECASE):
+            return f'{match.group("attr")}={match.group("q")}#{match.group("q")}'
+        return match.group(0)
+
+    text = _UNSAFE_URL_RE.sub(replace_url, text)
+    text = _EVENT_ATTR_RE.sub("", text)
+    return _UNSAFE_TAG_RE.sub("", text)
+
+
+def render_markdown_html(
+    md_str: str,
+    class_name: str = "final-markdown",
+    allow_mark: bool = False,
+) -> str:
+    # 先转义原始输入（文档、LLM 输出、会话历史都可能是数据源）
+    escaped = html.escape(md_str or "", quote=False)
+    if allow_mark:
+        escaped = _MARK_TAG_RE.sub(lambda m: "<" + m.group(1) + ">", escaped)
     rendered_html = markdown.markdown(
-        md_str,
+        escaped,
         extensions=[
             "fenced_code",
             "tables",
@@ -95,6 +138,8 @@ def render_markdown_html(md_str: str, class_name: str = "final-markdown") -> str
             "pymdownx.mark",
         ],
     )
+    # Markdown 自身生成的 javascript:/data: 链接不会被转义挡住
+    rendered_html = _sanitize_rendered_html(rendered_html)
     return f"""
             <div class="{class_name}">
                 {rendered_html}
@@ -378,6 +423,7 @@ def main():
         highlighted_html = render_markdown_html(
             highlighted_md,
             class_name="markdown-preview-light",
+            allow_mark=True,
         )
 
         with ui.dialog().props("maximized persistent") as dialog:
@@ -411,7 +457,7 @@ def main():
                 ui.html(f"""
                 <div>
                     <div style="font-size:20px;font-weight:600;">
-                        《{name}》
+                        《{html.escape(name)}》
                     </div>
 
                     <div style="
@@ -731,10 +777,14 @@ def main():
                                     with ui.expansion("执行过程").style(
                                         "width: 100%; max-width: 100%; overflow-x: auto;"
                                     ):
-                                        ui.html(item.get("trace", "")).style(
-                                            "width: 100%;"
-                                        )
-                                    ui.html(item["answer"]).props(
+                                        ui.html(
+                                            _sanitize_rendered_html(
+                                                item.get("trace", "")
+                                            )
+                                        ).style("width: 100%;")
+                                    ui.html(
+                                        _sanitize_rendered_html(item["answer"])
+                                    ).props(
                                         f"id=assistant-msg{message_id}"
                                     ).style("width: 100%;")
                                     run_client_js(context.client, f"""
@@ -1015,7 +1065,7 @@ def main():
                         elif event["type"] == "debug":
                             timing = event
                             debug_html = build_debug_html(event)
-                            debug_panel.content = debug_html
+                            debug_panel.content = _sanitize_rendered_html(debug_html)
                             debug_panel.update()
                             switch_debug.set_enabled(True)
 
@@ -1121,7 +1171,9 @@ def main():
                         </div>
                     """
                     rendered_html = render_markdown_html(partial_text)
-                    assistant_message.content = rendered_html + footer
+                    assistant_message.content = _sanitize_rendered_html(
+                        rendered_html + footer
+                    )
                     assistant_message.update()
                     run_client_js(client, f"""
                     if (window.MathJax) {{
