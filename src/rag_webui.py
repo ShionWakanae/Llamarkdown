@@ -933,6 +933,7 @@ def main():
 
                     # consume
                     accumulated = ""
+                    last_flush = time.monotonic()
                     accumulated_reasoning = ""
                     trace_message_content = ""
                     streaming_start = time.perf_counter()
@@ -955,12 +956,15 @@ def main():
                                     assistant_answer_spinner.set_visibility(True)
                             accumulated += event["text"]
                             if "\n" in accumulated or len(accumulated) > 23:
-                                partial_text += accumulated
-                                accumulated = ""
-                                rendered_html = render_markdown_html(partial_text)
-                                assistant_message.content = rendered_html
-                                assistant_message.update()
-                                auto_scroll_chat(client)
+                                now = time.monotonic()
+                                if now - last_flush >= 0.2:
+                                    partial_text += accumulated
+                                    accumulated = ""
+                                    rendered_html = render_markdown_html(partial_text)
+                                    assistant_message.content = rendered_html
+                                    assistant_message.update()
+                                    auto_scroll_chat(client)
+                                    last_flush = now
                         elif event["type"] == "reasoning":
                             accumulated_reasoning += event["text"]
                             if "\n" in accumulated_reasoning:
