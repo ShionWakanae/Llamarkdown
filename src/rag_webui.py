@@ -327,6 +327,29 @@ def auto_scroll_chat(client):
 def main():
     auth_guard()
     chat_history = app.storage.user.setdefault("chat_history", [])
+    # 保存后台任务强引用，避免被 GC；异常在 done_callback 中显式记录
+    background_tasks = set()
+
+    def on_background_done(task):
+        background_tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log(f"[WebUI] 后台任务异常: {exc}")
+            print(
+                "".join(
+                    traceback.format_exception(
+                        type(exc), exc, exc.__traceback__
+                    )
+                )
+            )
+
+    def spawn_background_task(coro):
+        task = asyncio.create_task(coro)
+        background_tasks.add(task)
+        task.add_done_callback(on_background_done)
+        return task
     # 限制会话历史条数，避免页面加载全量重建与 storage 无限膨胀
     MAX_HISTORY = 50
     if len(chat_history) > MAX_HISTORY:
@@ -379,7 +402,7 @@ def main():
             def on_yes():
                 container.clear()
                 container.delete()
-                asyncio.create_task(
+                spawn_background_task(
                     send_message(
                         question,
                         query_mode=QueryMode.CONFIRM_RAG,
@@ -404,7 +427,7 @@ def main():
             def on_yes():
                 container.clear()
                 container.delete()
-                asyncio.create_task(
+                spawn_background_task(
                     send_message(
                         f"'{question}'",
                         query_mode=QueryMode.QUOTED,
