@@ -327,6 +327,10 @@ def auto_scroll_chat(client):
 def main():
     auth_guard()
     chat_history = app.storage.user.setdefault("chat_history", [])
+    # 限制会话历史条数，避免页面加载全量重建与 storage 无限膨胀
+    MAX_HISTORY = 50
+    if len(chat_history) > MAX_HISTORY:
+        del chat_history[:-MAX_HISTORY]
 
     def clear_chat():
         chat_history.clear()
@@ -1272,6 +1276,8 @@ def main():
                         if sources_container:
                             sources_container.delete()
                     chat_history.append(history_item)
+                    if len(chat_history) > MAX_HISTORY:
+                        del chat_history[:-MAX_HISTORY]
 
                 except Exception as e:
                     partial_text += f"  \n  \n  `📛出现了错误：{str(e)}`！"
