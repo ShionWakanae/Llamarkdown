@@ -545,9 +545,15 @@ def main():
             </div>
         </div>
         """
-        original_path = f"{settings.app_doc_path}\\{ORI_PDF_DIR}\\{name}.pdf"
+        original_path = (
+            Path(settings.app_doc_path) / ORI_PDF_DIR / f"{name}.pdf"
+            if settings.app_doc_path
+            else None
+        )
         web_path = f"/static/ori_pdf/{name}.pdf"
-        current_pdf_path = web_path if Path(original_path).exists() else None
+        current_pdf_path = (
+            web_path if original_path and original_path.exists() else None
+        )
         preview_pdf_btn.set_visibility(bool(current_pdf_path))
         preview_content.content = highlighted_html
         preview_title.update()

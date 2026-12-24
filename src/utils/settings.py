@@ -12,9 +12,11 @@ version_num = "0.3.0"
 REF_MD_DIR = "ref_md"
 ORI_PDF_DIR = "ori_pdf"
 
-CACHE_DB_PATH = "./storage/cache/cache.db"
-CHROMA_DB_PATH = "./storage/chroma_db"
-DICT_PATH = "./storage/dict"
+# 基于项目根推导绝对路径，避免不同工作目录启动导致读写错位
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+CACHE_DB_PATH = str(PROJECT_ROOT / "storage" / "cache" / "cache.db")
+CHROMA_DB_PATH = str(PROJECT_ROOT / "storage" / "chroma_db")
+DICT_PATH = str(PROJECT_ROOT / "storage" / "dict")
 
 
 def rewrite_image_paths(md_str: str, path: str) -> str:
@@ -36,7 +38,7 @@ def rewrite_image_paths(md_str: str, path: str) -> str:
 class Settings:
     def __init__(self):
         # 显式指定 .env 路径，避免依赖启动时的当前工作目录
-        load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env")
+        load_dotenv(PROJECT_ROOT / ".env")
         self.webui_username = os.getenv("WEBUI_USERNAME")
         self.webui_password = os.getenv("WEBUI_PASSWORD")
         self.host = os.getenv("HOST", "127.0.0.1")
