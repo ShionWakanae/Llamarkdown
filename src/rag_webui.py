@@ -4,7 +4,7 @@ import datetime
 import html
 from pathlib import Path
 import threading
-from queue import Queue
+from queue import Empty, Queue
 import traceback
 import time
 import markdown
@@ -901,6 +901,8 @@ def main():
                 trace_expansion = None
                 sources_container = None
                 action_container = None
+                queue = None
+                stop_event = None
                 try:
                     if client is None:
                         client = context.client
@@ -998,14 +1000,27 @@ def main():
                     first_token = False
                     timing = {}
                     # background stream
-                    queue = Queue()
+                    queue = Queue(maxsize=200)
+                    stop_event = threading.Event()
 
                     def worker():
                         try:
                             for event in service.stream_answer(message, query_mode):
+                                if stop_event.is_set():
+                                    return
                                 queue.put(event)
+                        except Exception as e:
+                            if not stop_event.is_set():
+                                queue.put(
+                                    {
+                                        "type": "error",
+                                        "message": str(e),
+                                        "traceback": traceback.format_exc(),
+                                    }
+                                )
                         finally:
-                            queue.put(None)
+                            if not stop_event.is_set():
+                                queue.put(None)
 
                     threading.Thread(
                         target=worker,
@@ -1022,9 +1037,25 @@ def main():
                         event = await asyncio.to_thread(queue.get)
                         if event is None:
                             break
+                        if not client_is_alive(client):
+                            stop_event.set()
+                            return
+
+                        # stream error (worker exception)
+                        if event["type"] == "error":
+                            log(f"[WebUI] Stream error: {event['message']}")
+                            print(event.get("traceback", ""))
+                            if accumulated:
+                                partial_text += accumulated
+                                accumulated = ""
+                            partial_text += (
+                                f"  \n  \n  `📛出现了错误：{event['message']}`！"
+                            )
+                            got_answer = True
+                            continue
 
                         # token
-                        if event["type"] == "token":
+                        elif event["type"] == "token":
                             got_answer = True
                             if not first_token:
                                 log("[WebUI] Streaming...")
@@ -1252,6 +1283,14 @@ def main():
                         assistant_message.content = rendered_html
                         assistant_message.update()
                 finally:
+                    if stop_event is not None:
+                        stop_event.set()
+                    if queue is not None:
+                        while True:
+                            try:
+                                queue.get_nowait()
+                            except Empty:
+                                break
                     if assistant_stage_spinner:
                         assistant_stage_spinner.delete()
                     if assistant_answer_spinner:
