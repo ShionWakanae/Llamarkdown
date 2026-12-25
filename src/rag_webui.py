@@ -69,9 +69,12 @@ def get_speed_str(total_ms: float) -> str:
     return speed_str
 
 
-def auth_guard():
+def auth_guard() -> bool:
+    """校验登录状态。未登录时跳转登录页并返回 False，已登录返回 True。"""
     if not app.storage.user.get("authenticated", False):
         ui.navigate.to("/login")
+        return False
+    return True
 
 
 def logout():
@@ -391,7 +394,9 @@ def auto_scroll_chat(client):
 
 @ui.page("/")
 def main():
-    auth_guard()
+    # 未登录时不构建任何页面内容；仅靠客户端跳转不足以阻止未认证访问
+    if not auth_guard():
+        return
     chat_history = app.storage.user.setdefault("chat_history", [])
     # 保存后台任务强引用，避免被 GC；异常在 done_callback 中显式记录
     background_tasks = set()

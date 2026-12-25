@@ -32,6 +32,7 @@ PURE_NAMES = {
     "run_client_js",
     "auto_scroll_chat",
     "get_speed_str",
+    "auth_guard",
 }
 
 
