@@ -6,6 +6,7 @@ rag_webui.py 顶层会实例化 Settings（加载 .env、模型、向量库）�
 
 import ast
 import html
+import importlib.util
 import re
 from pathlib import Path
 
@@ -59,6 +60,21 @@ def load_webui_helpers():
     return ns
 
 
+def load_module_from_path(name: str, path: Path):
+    """按文件路径加载无副作用的纯模块（不触发 src 包的其余导入）。"""
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="session")
 def webui():
     return load_webui_helpers()
+
+
+@pytest.fixture(scope="session")
+def formatter():
+    return load_module_from_path(
+        "llamarkdown_formatter", PROJECT_ROOT / "src" / "rag" / "formatter.py"
+    )

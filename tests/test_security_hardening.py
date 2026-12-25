@@ -59,3 +59,59 @@ class TestAuthGuard:
             guard_call = guard_call.operand
         assert isinstance(guard_call, ast.Call)
         assert getattr(guard_call.func, "id", None) == "auth_guard"
+
+
+class TestBuildDebugHtmlEscaping:
+    def test_hostile_metadata_is_escaped(self, formatter):
+        data = {
+            "query_ms": 10,
+            "llm_ms": 20,
+            "total_ms": 30,
+            "retrieval": [
+                {
+                    "rank": 1,
+                    "score": 0.5,
+                    "file_name": "<svg/onload=alert(1)>",
+                    "header_path": "<img src=x onerror=alert(1)>",
+                    "line_start": 1,
+                    "line_end": 2,
+                    "block_types": ["<script>alert(1)</script>"],
+                }
+            ],
+        }
+        out = formatter.build_debug_html(data)
+        assert "<svg" not in out
+        assert "<img" not in out
+        assert "<script>" not in out
+        assert "&lt;svg/onload=alert(1)&gt;" in out
+        assert "&lt;img src=x onerror=alert(1)&gt;" in out
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in out
+
+    def test_normal_metadata_display_unchanged(self, formatter):
+        """转义实体在浏览器中渲染为原字符，常规文件名/标题展示不受影响。"""
+        data = {
+            "query_ms": 1,
+            "llm_ms": 2,
+            "total_ms": 3,
+            "retrieval": [
+                {
+                    "rank": 1,
+                    "score": 0.1234,
+                    "file_name": "报告_2024(A&B).md",
+                    "header_path": "第一章 > 数据定义",
+                    "line_start": 10,
+                    "line_end": 20,
+                    "block_types": ["table"],
+                }
+            ],
+        }
+        out = formatter.build_debug_html(data)
+        assert "报告_2024(A&amp;B).md" in out
+        assert "第一章 &gt; 数据定义" in out
+        assert "[&#x27;table&#x27;]" in out
+        assert "0.1234" in out
+
+    def test_missing_fields_keep_legacy_none_display(self, formatter):
+        data = {"query_ms": 0, "llm_ms": 0, "total_ms": 0, "retrieval": [{}]}
+        out = formatter.build_debug_html(data)
+        assert "None" in out
