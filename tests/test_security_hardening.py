@@ -1,6 +1,10 @@
 """WEB 安全加固回归测试：认证守卫、调试面板转义、文件预览路径限定。"""
 
 import ast
+import sys
+from types import SimpleNamespace
+
+import pytest
 
 from conftest import PROJECT_ROOT
 
@@ -115,3 +119,71 @@ class TestBuildDebugHtmlEscaping:
         data = {"query_ms": 0, "llm_ms": 0, "total_ms": 0, "retrieval": [{}]}
         out = formatter.build_debug_html(data)
         assert "None" in out
+
+
+class TestIsPathAllowed:
+    def test_file_under_root_allowed(self, webui, tmp_path):
+        f = tmp_path / "ref_md" / "a.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("x", encoding="utf-8")
+        assert webui["_is_path_allowed"](str(f), str(tmp_path))
+
+    def test_parent_traversal_denied(self, webui, tmp_path):
+        assert not webui["_is_path_allowed"](
+            str(tmp_path / ".." / "secret.txt"), str(tmp_path)
+        )
+
+    def test_absolute_path_outside_denied(self, webui, tmp_path):
+        assert not webui["_is_path_allowed"](
+            str(PROJECT_ROOT / "README.md"), str(tmp_path)
+        )
+
+    def test_empty_inputs_denied(self, webui, tmp_path):
+        assert not webui["_is_path_allowed"]("", str(tmp_path))
+        assert not webui["_is_path_allowed"](str(tmp_path), "")
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="仅 Windows 路径不区分大小写")
+    def test_case_insensitive_on_windows(self, webui, tmp_path):
+        f = tmp_path / "a.md"
+        f.write_text("x", encoding="utf-8")
+        assert webui["_is_path_allowed"](str(f).upper(), str(tmp_path))
+
+
+class TestReadFileByPath:
+    @pytest.fixture
+    def doc_root(self, tmp_path, webui):
+        root = tmp_path / "app_doc"
+        (root / "ref_md").mkdir(parents=True)
+        (root / "ref_md" / "a.md").write_text("IMPI=<IMPI>", encoding="utf-8")
+        (tmp_path / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
+        webui["settings"] = SimpleNamespace(app_doc_path=str(root))
+        return root
+
+    def test_reads_allowed_file(self, webui, doc_root):
+        result = webui["read_file_by_path"](str(doc_root / "ref_md" / "a.md"))
+        assert result == "IMPI=<IMPI>"
+
+    def test_traversal_path_denied(self, webui, doc_root):
+        result = webui["read_file_by_path"](str(doc_root / ".." / "secret.txt"))
+        assert "TOPSECRET" not in result
+        assert "读取失败" in result
+
+    def test_absolute_outside_denied(self, webui, doc_root):
+        result = webui["read_file_by_path"](str(doc_root.parent / "secret.txt"))
+        assert "TOPSECRET" not in result
+        assert "读取失败" in result
+
+    def test_missing_doc_root_denies_everything(self, webui, tmp_path):
+        webui["settings"] = SimpleNamespace(app_doc_path="")
+        f = tmp_path / "x.md"
+        f.write_text("hi", encoding="utf-8")
+        result = webui["read_file_by_path"](str(f))
+        assert "hi" not in result
+        assert "读取失败" in result
+
+    def test_empty_path_message(self, webui):
+        assert webui["read_file_by_path"]("") == "文件不存在！"
+
+    def test_missing_file_under_root_reports_read_failure(self, webui, doc_root):
+        result = webui["read_file_by_path"](str(doc_root / "ref_md" / "nope.md"))
+        assert "读取失败" in result

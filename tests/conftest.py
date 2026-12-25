@@ -7,6 +7,7 @@ rag_webui.py 顶层会实例化 Settings（加载 .env、模型、向量库）�
 import ast
 import html
 import importlib.util
+import os
 import re
 from pathlib import Path
 
@@ -34,6 +35,8 @@ PURE_NAMES = {
     "auto_scroll_chat",
     "get_speed_str",
     "auth_guard",
+    "_is_path_allowed",
+    "read_file_by_path",
 }
 
 
@@ -45,6 +48,7 @@ def load_webui_helpers():
         "Path": Path,
         "re": re,
         "html": html,
+        "os": os,
         "markdown": markdown,
     }
     for node in tree.body:
