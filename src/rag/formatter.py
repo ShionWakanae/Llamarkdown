@@ -1,3 +1,6 @@
+from html import escape as html_escape
+
+
 def build_reference_files(source_nodes):
 
     refs = []
@@ -75,6 +78,9 @@ def build_debug_html(debug_data):
         [],
     )
 
+    # 注意：retrieval 中的 file_name/header_path/block_types 等来自文档元数据，
+    # 必须转义后再拼入 HTML，避免恶意文档借调试面板注入脚本。
+    # 使用 from html import escape 以避免与下方局部变量 html 冲突。
     html = """
     <div class="debug-panel">
         <h5 style="background-color:#1f3f65;">Timing</h5>
@@ -83,19 +89,19 @@ def build_debug_html(debug_data):
     html += f"""
         <div>
             query:
-            {debug_data.get("query_ms", 0)}
+            {html_escape(str(debug_data.get("query_ms", 0)))}
             ms
         </div>
 
         <div>
             llm:
-            {debug_data.get("llm_ms", 0)}
+            {html_escape(str(debug_data.get("llm_ms", 0)))}
             ms
         </div>
 
         <div>
             total:
-            {debug_data.get("total_ms", 0)}
+            {html_escape(str(debug_data.get("total_ms", 0)))}
             ms
         </div>
 
@@ -112,32 +118,32 @@ def build_debug_html(debug_data):
 
             <div>
                 <b>
-                    #{item.get("rank")}
+                    #{html_escape(str(item.get("rank")))}
                 </b>
 
-                {item.get("file_name")}
+                {html_escape(str(item.get("file_name")))}
             </div>
 
             <div>
                 score:
-                {item.get("score")}
+                {html_escape(str(item.get("score")))}
             </div>
 
             <div>
                 lines:
-                {item.get("line_start")}
+                {html_escape(str(item.get("line_start")))}
                 -
-                {item.get("line_end")}
+                {html_escape(str(item.get("line_end")))}
             </div>
 
             <div>
                 block:
-                {item.get("block_types")}
+                {html_escape(str(item.get("block_types")))}
             </div>
 
             <div style="margin-top:4px; color:#94a3b8;">
                 caption:
-                {item.get("header_path")}
+                {html_escape(str(item.get("header_path")))}
             </div>
 
             <hr>

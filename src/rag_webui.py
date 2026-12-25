@@ -2,6 +2,7 @@ import sys
 import asyncio
 import datetime
 import html
+import os
 from pathlib import Path
 import threading
 from queue import Empty, Queue
@@ -69,9 +70,12 @@ def get_speed_str(total_ms: float) -> str:
     return speed_str
 
 
-def auth_guard():
+def auth_guard() -> bool:
+    """校验登录状态。未登录时跳转登录页并返回 False，已登录返回 True。"""
     if not app.storage.user.get("authenticated", False):
         ui.navigate.to("/login")
+        return False
+    return True
 
 
 def logout():
@@ -217,9 +221,29 @@ def render_markdown_html(
             </div>"""
 
 
+def _is_path_allowed(path: str, doc_root) -> bool:
+    """校验 path 是否位于配置的文档根目录内。
+
+    先解析符号链接再归一化大小写（Windows 路径不区分大小写），
+    防止通过 ../ 穿越或符号链接越权读取文档目录之外的文件。
+    """
+    if not path or not doc_root:
+        return False
+    try:
+        resolved = os.path.normcase(str(Path(path).resolve()))
+        root = os.path.normcase(str(Path(doc_root).resolve()))
+    except OSError:
+        return False
+    return resolved == root or resolved.startswith(root + os.sep)
+
+
 def read_file_by_path(path):
     if not path:
         return "文件不存在！"
+
+    # 预览路径来自索引元数据，仍做根目录限定，防止路径穿越读取任意文件
+    if not _is_path_allowed(path, settings.app_doc_path):
+        return "读取失败:\n\n文件路径不在允许的文档目录内！"
 
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -391,7 +415,9 @@ def auto_scroll_chat(client):
 
 @ui.page("/")
 def main():
-    auth_guard()
+    # 未登录时不构建任何页面内容；仅靠客户端跳转不足以阻止未认证访问
+    if not auth_guard():
+        return
     chat_history = app.storage.user.setdefault("chat_history", [])
     # 保存后台任务强引用，避免被 GC；异常在 done_callback 中显式记录
     background_tasks = set()
