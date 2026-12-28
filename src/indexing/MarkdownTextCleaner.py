@@ -27,12 +27,14 @@ class MarkdownTextCleaner:
         if not text:
             text = ""
 
-        # Full-text processing
+        # Full-text processing (line endings only)
         text = cls._process_full_text(text)
         # Shared line context
         context = cls._create_line_context(text)
         # 自动识别并包裹疑似代码（同时更新 in_code_block）
         cls._wrap_auto_code_blocks(context)
+        # Plain-text normalizations, skipping code/OCR/front matter/separators
+        cls._process_plain_text_transforms(context)
         # Line-based processing pipeline
         cls._process_line_trailing_spaces(context)
         cls._process_list_spacing(context)
@@ -87,6 +89,18 @@ class MarkdownTextCleaner:
 
         return False  # 重要：默认返回 False
 
+    @staticmethod
+    def _front_matter_flags(lines: List[str]) -> List[bool]:
+        flags = [False] * len(lines)
+        if lines and lines[0].strip() in ("---", "+++"):
+            marker = lines[0].strip()
+            flags[0] = True
+            for j in range(1, len(lines)):
+                flags[j] = True
+                if lines[j].strip() == marker:
+                    break
+        return flags
+
     @classmethod
     def _wrap_auto_code_blocks(cls, context: dict) -> None:
         """
@@ -95,6 +109,7 @@ class MarkdownTextCleaner:
         """
         lines = context["lines"]
         in_code_flags = context["in_code_block"]
+        front_matter_flags = cls._front_matter_flags(lines)
 
         # 标记 OCR 块区域（保持不变）
         ocr_flags = [False] * len(lines)
@@ -128,6 +143,11 @@ class MarkdownTextCleaner:
                 continue
 
             if ocr_flags[i]:
+                inside_auto = False
+                i += 1
+                continue
+
+            if front_matter_flags[i]:
                 inside_auto = False
                 i += 1
                 continue
@@ -183,6 +203,12 @@ class MarkdownTextCleaner:
                 continue
 
             if ocr_flags[i]:
+                new_lines.append(lines[i])
+                new_code_flags.append(False)
+                i += 1
+                continue
+
+            if front_matter_flags[i]:
                 new_lines.append(lines[i])
                 new_code_flags.append(False)
                 i += 1
@@ -676,15 +702,65 @@ class MarkdownTextCleaner:
 
     @staticmethod
     def _process_full_text(text: str) -> str:
-        # Normalize line endings
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        # Fix escaped underscores
-        text = text.replace(r"\_", "_")
-        # Collapse excessive spaces
-        text = re.sub(r" {3,}", "  ", text)
-        # Collapse excessive horizontal rules
-        text = re.sub(r"-{3,}", "--", text)
-        return text
+        # Normalize line endings only; content-level transforms are line-based
+        # and must skip protected regions (code blocks, OCR blocks, front matter).
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    @staticmethod
+    def _is_markdown_separator_line(line: str) -> bool:
+        stripped = line.strip()
+        if not stripped:
+            return False
+        # Thematic break: ---, ***, ___ (spaces between chars allowed)
+        if re.fullmatch(r"([-*_])(?:\s*\1){2,}", stripped):
+            return True
+        # Table delimiter row: | --- | :---: |
+        if (
+            "|" in stripped
+            and "-" in stripped
+            and re.fullmatch(r"\|?[\s:|-]+\|?", stripped)
+        ):
+            return True
+        return False
+
+    @classmethod
+    def _process_plain_text_transforms(cls, context: dict) -> None:
+        lines = context["lines"]
+        code_flags = context["in_code_block"]
+        protected = list(code_flags)
+        n = len(lines)
+
+        # Mark OCR blocks as protected
+        i = 0
+        while i < n:
+            if lines[i].lstrip() == "*[Image OCR]*":
+                protected[i] = True
+                i += 1
+                while i < n:
+                    protected[i] = True
+                    if lines[i].lstrip() == "*[End OCR]*":
+                        i += 1
+                        break
+                    i += 1
+            else:
+                i += 1
+
+        # Mark YAML front matter at the very beginning as protected
+        front_matter_flags = cls._front_matter_flags(lines)
+        for idx, flag in enumerate(front_matter_flags):
+            if flag:
+                protected[idx] = True
+
+        new_lines = []
+        for idx, line in enumerate(lines):
+            if protected[idx] or cls._is_markdown_separator_line(line):
+                new_lines.append(line)
+                continue
+            transformed = line.replace(r"\_", "_")
+            transformed = re.sub(r" {3,}", "  ", transformed)
+            transformed = re.sub(r"-{3,}", "--", transformed)
+            new_lines.append(transformed)
+        context["lines"] = new_lines
 
     @staticmethod
     def _finalize_full_text(text: str) -> str:

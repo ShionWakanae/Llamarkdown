@@ -10,6 +10,7 @@ import importlib.util
 import os
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 import markdown
 import pytest
@@ -34,6 +35,7 @@ PURE_NAMES = {
     "run_client_js",
     "auto_scroll_chat",
     "get_speed_str",
+    "build_pdf_preview_url",
     "auth_guard",
     "_is_path_allowed",
     "read_file_by_path",
@@ -50,6 +52,7 @@ def load_webui_helpers():
         "html": html,
         "os": os,
         "markdown": markdown,
+        "quote": quote,
     }
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(

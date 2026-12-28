@@ -559,9 +559,9 @@ class IndexBuilder:
             # - merged size not exceeding limit
             #
             j = i + 1
+            merged_block_types = set(current.metadata.get("block_types", ["text"]))
 
             if len(merged_text) < global_chunk_size * 0.75:
-                merged_block_types = set(current.metadata.get("block_types", ["text"]))
                 while len(merged_text) < (global_chunk_size * 1.5) and j < len(
                     candidate_nodes
                 ):
@@ -586,12 +586,12 @@ class IndexBuilder:
                         break
 
                     candidate_text = merged_text + "\n\n" + nxt.text
-                    merged_block_types.update(nxt.metadata.get("block_types", ["text"]))
 
                     # stop if exceeding max chunk size
                     if len(candidate_text) > (global_chunk_size * 1.5):
                         break
 
+                    merged_block_types.update(nxt.metadata.get("block_types", ["text"]))
                     merged_text = candidate_text
                     merged_nodes.append(nxt)
 

@@ -76,6 +76,39 @@ class TestGetSpeedStr:
         assert webui["get_speed_str"](total_ms) == expected
 
 
+def test_build_pdf_preview_url_encodes_filename(webui):
+    url = webui["build_pdf_preview_url"]("手册 #1")
+    assert url == "/static/ori_pdf/%E6%89%8B%E5%86%8C%20%231.pdf"
+
+
+def test_build_pdf_preview_url_encodes_relative_parent(webui):
+    url = webui["build_pdf_preview_url"]("manual", "目录 A/sub")
+    assert url == "/static/ori_pdf/%E7%9B%AE%E5%BD%95%20A/sub/manual.pdf"
+
+
+def test_send_message_disables_quick_buttons_and_persists_error_history():
+    src = WEBUI_PATH.read_text(encoding="utf-8")
+    assert "quick_question_buttons" in src
+    assert "btn.disable()" in src
+    assert "btn.enable()" in src
+    assert "history_saved" in src
+    assert '"question": message' in src
+
+
+def test_send_message_does_not_reset_passed_message():
+    tree = ast.parse(WEBUI_PATH.read_text(encoding="utf-8"))
+    send_fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "send_message"
+    )
+    # 不能在函数体顶层重新赋值 message，否则快捷提问传入的参数会被清空
+    for stmt in send_fn.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                assert not (isinstance(target, ast.Name) and target.id == "message")
+
+
 def load_settings_constants():
     tree = ast.parse((PROJECT_ROOT / "src/utils/settings.py").read_text(encoding="utf-8"))
     ns = {"Path": Path, "__file__": str(PROJECT_ROOT / "src/utils/settings.py")}

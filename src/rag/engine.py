@@ -9,11 +9,9 @@ from enum import Enum
 from rich import print
 from transformers.utils import logging
 from llama_index.core.base.llms.types import CompletionResponse
-from llama_index.postprocessor.flag_embedding_reranker import FlagEmbeddingReranker
 from llama_index.core.retrievers import QueryFusionRetriever
 from llama_index.retrievers.bm25 import BM25Retriever
 from llama_index.core.schema import NodeWithScore, TextNode
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 import chromadb
 from llama_index.vector_stores.chroma import ChromaVectorStore
 from llama_index.core import VectorStoreIndex
@@ -411,7 +409,6 @@ class RagEngine:
         self._usage_var = contextvars.ContextVar("rag_usage", default=None)
         self._default_usage = UsageCollector()
         self._last_usage = None
-        self.need_cache = True
         log("[Engine] Ready")
 
     @property
@@ -668,11 +665,7 @@ class RagEngine:
         chroma_collection = chroma_client.get_or_create_collection("docs")
         vector_store = ChromaVectorStore(chroma_collection=chroma_collection)
 
-        rag_embed_model = HuggingFaceEmbedding(
-            model_name=settings.embedding_model,
-            device=settings.embedding_device_query,
-            embed_batch_size=8,
-        )
+        rag_embed_model = settings.get_query_embed_model()
 
         index = VectorStoreIndex.from_vector_store(
             vector_store,
@@ -731,18 +724,16 @@ class RagEngine:
             use_async=False,
         )
 
-        self.reranker = FlagEmbeddingReranker(
-            model=settings.reranker_model,
-            top_n=settings.retrieval_rerank_top_n_max,
-            use_fp16=True,
-        )
+        self.reranker = settings.reranker
 
     def query(
         self,
         question,
         query_mode=QueryMode.NORMAL,
     ):
-        self.need_cache = True
+        # 请求级状态只保存在本次生成器的局部变量中，
+        # 不要挂到 self 上，避免并发查询互相覆盖。
+        need_cache = True
         rewrite_start = time.perf_counter()
         # print(query_mode)
         if query_mode == QueryMode.NORMAL or query_mode == QueryMode.CONFIRM_RAG:
@@ -778,13 +769,12 @@ class RagEngine:
             presentation_intent = analysis.presentation_intent or ""
             if not retrieval_query:
                 retrieval_query = question
-                self.need_cache = False
+                need_cache = False
             if not user_intent:
                 user_intent = "获取信息"
-                self.need_cache = False
+                need_cache = False
             if not presentation_intent:
                 presentation_intent = "intro"
-                user_intent = "获取信息"
 
             log(f"[Rewrite] 意图是: {user_intent} ({presentation_intent})")
             log(f"[Rewrite] 关键词: {retrieval_query}", False)
@@ -795,11 +785,11 @@ class RagEngine:
             presentation_intent = "intro"
             log(f"[Rewrite] 强制查: {user_intent} ({presentation_intent})")
             log(f"[Rewrite] 关键词: {retrieval_query}", False)
-            self.need_cache = False
+            need_cache = False
 
-        if not self.need_cache:
+        if not need_cache:
             tokens = analyze_tokens(retrieval_query)
-            self.need_cache = (
+            need_cache = (
                 tokens["english_count"] == 1 and tokens["chinese_count"] == 0
             )
         timing = round((time.perf_counter() - rewrite_start) * 1000, 2)
@@ -816,9 +806,6 @@ class RagEngine:
             "message": (f"我将查询 {retrieval_query}({presentation_intent})的资料"),
             "timing": timing,
         }
-        self.last_retrieval_query = retrieval_query
-        self.last_presentation_intent = presentation_intent
-        self.last_user_intent = user_intent
 
         cache_hit = answer_cache.search(
             retrieval_query=retrieval_query,
@@ -844,6 +831,10 @@ class RagEngine:
                     "source_nodes",
                     [],
                 ),
+                "need_cache": need_cache,
+                "last_retrieval_query": retrieval_query,
+                "last_presentation_intent": presentation_intent,
+                "last_user_intent": user_intent,
             }
             return
 
@@ -1026,9 +1017,10 @@ class RagEngine:
             "question_type": "RAG",
             "stream": stream,
             "source_nodes": nodes_selected,
-            "last_retrieval_query": self.last_retrieval_query,
-            "last_presentation_intent": self.last_presentation_intent,
-            "last_user_intent": self.last_user_intent,
+            "need_cache": need_cache,
+            "last_retrieval_query": retrieval_query,
+            "last_presentation_intent": presentation_intent,
+            "last_user_intent": user_intent,
         }
 
     def _rough_token_count(self, text: str) -> int:

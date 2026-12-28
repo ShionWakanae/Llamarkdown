@@ -140,7 +140,7 @@ if __name__ == "__main__":
     )
     answer_model = ""
     if answer_source != "dict":
-        usage = service.get_token_usage()
+        usage = (debug_data or {}).get("usage") or service.get_token_usage()
         src = usage["rewrite"]["source"]
         model = usage["rewrite"]["model"]
         model_log = f"[bold bright_green]{model}[/]"

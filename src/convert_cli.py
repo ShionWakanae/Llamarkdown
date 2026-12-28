@@ -121,7 +121,9 @@ class DoclingDirectoryConverter:
 
         for file_path in files:
             try:
-                self.convert_one(file_path)
+                if not self.convert_one(file_path):
+                    failed += 1
+                    continue
                 if self.save_original_pdf:
                     self.export_pdf_copy(file_path)
                 success += 1
@@ -158,7 +160,7 @@ class DoclingDirectoryConverter:
         }:
             if not is_valid_office_file(input_file):
                 log(f"[red]Broken Office file[/red]: {input_file}")
-                return
+                return False
 
         # -------------------------------------------------
         # docling convert
@@ -168,7 +170,7 @@ class DoclingDirectoryConverter:
         except Exception as e:
             log(f"[red]Convert failed[/red]: {e}")
             print(traceback.format_exc())
-            return
+            return False
 
         # -------------------------------------------------
         # export images
@@ -188,9 +190,9 @@ class DoclingDirectoryConverter:
             )
 
         except Exception as e:
-            log(f"[yellow]Markdown export failed[/yellow]: {e}")
+            log(f"[red]Markdown export failed[/red]: {e}")
             print(traceback.format_exc())
-            markdown = ""
+            return False
 
         markdown = sanitize_text(markdown)
         output_md.write_text(
@@ -198,6 +200,7 @@ class DoclingDirectoryConverter:
             encoding="utf-8",
         )
         log(f"[green]OK[/green]: {output_md}")
+        return True
 
     def export_images(
         self,
@@ -252,17 +255,17 @@ class DoclingDirectoryConverter:
         self,
         input_file: Path,
     ):
-        # relative_path = input_file.relative_to(self.input_dir)
-        target_dir = ori_pdf_path
+        relative_parent = input_file.parent.relative_to(self.input_dir)
+        target_dir = ori_pdf_path / relative_parent
         target_dir.mkdir(
             parents=True,
             exist_ok=True,
         )
 
         suffix = input_file.suffix.lower()
-        target = target_dir / input_file.name
         # already pdf
         if suffix == ".pdf":
+            target = target_dir / input_file.name
             try:
                 shutil.copy2(
                     input_file,
@@ -280,6 +283,7 @@ class DoclingDirectoryConverter:
             ".pptx",
             ".xlsx",
         }:
+            target = target_dir / f"{input_file.stem}.pdf"
             try:
                 subprocess.run(
                     [

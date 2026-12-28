@@ -8,6 +8,7 @@ import threading
 from queue import Empty, Queue
 import traceback
 import time
+from urllib.parse import quote
 import markdown
 from nicegui import ui, app, context
 from rich import print
@@ -68,6 +69,19 @@ def get_speed_str(total_ms: float) -> str:
     else:
         speed_str = "🐢"
     return speed_str
+
+
+def build_pdf_preview_url(name: str, relative_parent: str = "") -> str:
+    """构造用于浏览器打开的 PDF 静态路径，对路径各段做 URL 编码。"""
+    parts = []
+    for part in str(relative_parent or "").replace("\\", "/").split("/"):
+        if part and part not in (".", ".."):
+            parts.append(quote(part, safe=""))
+    filename = str(name)
+    if not filename.lower().endswith(".pdf"):
+        filename = f"{filename}.pdf"
+    parts.append(quote(filename, safe=""))
+    return f"/static/ori_pdf/{'/'.join(parts)}"
 
 
 def auth_guard() -> bool:
@@ -637,15 +651,29 @@ def main():
             </div>
         </div>
         """
-        original_path = (
-            Path(settings.app_doc_path) / ORI_PDF_DIR / f"{name}.pdf"
-            if settings.app_doc_path
-            else None
-        )
-        web_path = f"/static/ori_pdf/{name}.pdf"
-        current_pdf_path = (
-            web_path if original_path and original_path.exists() else None
-        )
+        original_path = None
+        relative_parent = ""
+        if settings.app_doc_path:
+            ori_root = (Path(settings.app_doc_path) / ORI_PDF_DIR).resolve()
+            try:
+                md_root = (Path(settings.app_doc_path) / REF_MD_DIR).resolve()
+                relative_md = Path(path).resolve().relative_to(md_root)
+                relative_parent = relative_md.parent.as_posix()
+                if relative_parent == ".":
+                    relative_parent = ""
+                candidate = ori_root / relative_md.with_suffix(".pdf")
+                if candidate.exists():
+                    original_path = candidate
+            except (ValueError, OSError):
+                pass
+            if original_path is None:
+                # 兼容旧版平铺导出的 PDF
+                legacy_path = ori_root / f"{name}.pdf"
+                if legacy_path.exists():
+                    original_path = legacy_path
+                    relative_parent = ""
+        web_path = build_pdf_preview_url(name, relative_parent)
+        current_pdf_path = web_path if original_path else None
         preview_pdf_btn.set_visibility(bool(current_pdf_path))
         preview_content.content = highlighted_html
         preview_title.update()
@@ -755,10 +783,12 @@ def main():
                         "EPSSER",
                     ]
 
+                    quick_question_buttons = []
                     for q in quick_questions:
-                        ui.button(q, on_click=lambda msg=q: send_message(msg)).props(
-                            "flat dense size=sm"
-                        )
+                        btn = ui.button(
+                            q, on_click=lambda msg=q: send_message(msg)
+                        ).props("flat dense size=sm")
+                        quick_question_buttons.append(btn)
                     switch_debug = ui.switch(
                         "debug", on_change=lambda e: show_hide_debug_panel(e.value)
                     )
@@ -1026,6 +1056,8 @@ def main():
             ):
                 # 提前初始化：异常若发生在 UI 创建前，except/finally 仍需可用
                 partial_text = ""
+                qtime = ""
+                history_saved = False
                 assistant_stage_spinner = None
                 assistant_answer_spinner = None
                 assistant_reasoning = None
@@ -1055,6 +1087,8 @@ def main():
                     clear_badge.set_background_color("gray")
 
                     input_box.disable()
+                    for btn in quick_question_buttons:
+                        btn.disable()
                     switch_debug.set_value(False)
                     switch_debug.set_enabled(False)
                     print("=" * 60)
@@ -1405,6 +1439,7 @@ def main():
                         if sources_container:
                             sources_container.delete()
                     chat_history.append(history_item)
+                    history_saved = True
                     if len(chat_history) > MAX_HISTORY:
                         del chat_history[:-MAX_HISTORY]
 
@@ -1415,8 +1450,29 @@ def main():
                     log(e)
                     print(traceback.format_exc())
                     if assistant_message:
-                        assistant_message.content = rendered_html
+                        assistant_message.content = _sanitize_rendered_html(
+                            rendered_html
+                        )
                         assistant_message.update()
+                        if message and not history_saved:
+                            chat_history.append(
+                                {
+                                    "question": message,
+                                    "qtime": qtime,
+                                    "trace": (
+                                        trace_message_ui.content
+                                        if trace_message_ui
+                                        else ""
+                                    ),
+                                    "answer": assistant_message.content,
+                                    "atime": atime,
+                                    "confirm": query_mode == QueryMode.CONFIRM_RAG,
+                                    "sources": [],
+                                }
+                            )
+                            history_saved = True
+                            if len(chat_history) > MAX_HISTORY:
+                                del chat_history[:-MAX_HISTORY]
                 finally:
                     if stop_event is not None:
                         stop_event.set()
@@ -1440,6 +1496,8 @@ def main():
                     clear_badge.set_text(f"{len(chat_history)}")
                     clear_badge.set_background_color("red")
                     input_box.enable()
+                    for btn in quick_question_buttons:
+                        btn.enable()
 
             # enter submit
             input_box.on(
