@@ -1056,7 +1056,6 @@ def main():
             ):
                 # 提前初始化：异常若发生在 UI 创建前，except/finally 仍需可用
                 partial_text = ""
-                message = None
                 qtime = ""
                 history_saved = False
                 assistant_stage_spinner = None

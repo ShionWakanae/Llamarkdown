@@ -95,6 +95,20 @@ def test_send_message_disables_quick_buttons_and_persists_error_history():
     assert '"question": message' in src
 
 
+def test_send_message_does_not_reset_passed_message():
+    tree = ast.parse(WEBUI_PATH.read_text(encoding="utf-8"))
+    send_fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "send_message"
+    )
+    # 不能在函数体顶层重新赋值 message，否则快捷提问传入的参数会被清空
+    for stmt in send_fn.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                assert not (isinstance(target, ast.Name) and target.id == "message")
+
+
 def load_settings_constants():
     tree = ast.parse((PROJECT_ROOT / "src/utils/settings.py").read_text(encoding="utf-8"))
     ns = {"Path": Path, "__file__": str(PROJECT_ROOT / "src/utils/settings.py")}
