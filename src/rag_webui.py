@@ -71,9 +71,17 @@ def get_speed_str(total_ms: float) -> str:
     return speed_str
 
 
-def build_pdf_preview_url(name: str) -> str:
-    """构造用于浏览器打开的 PDF 静态路径，对文件名做 URL 编码。"""
-    return f"/static/ori_pdf/{quote(f'{name}.pdf', safe='')}"
+def build_pdf_preview_url(name: str, relative_parent: str = "") -> str:
+    """构造用于浏览器打开的 PDF 静态路径，对路径各段做 URL 编码。"""
+    parts = []
+    for part in str(relative_parent or "").replace("\\", "/").split("/"):
+        if part and part not in (".", ".."):
+            parts.append(quote(part, safe=""))
+    filename = str(name)
+    if not filename.lower().endswith(".pdf"):
+        filename = f"{filename}.pdf"
+    parts.append(quote(filename, safe=""))
+    return f"/static/ori_pdf/{'/'.join(parts)}"
 
 
 def auth_guard() -> bool:
@@ -643,15 +651,29 @@ def main():
             </div>
         </div>
         """
-        original_path = (
-            Path(settings.app_doc_path) / ORI_PDF_DIR / f"{name}.pdf"
-            if settings.app_doc_path
-            else None
-        )
-        web_path = build_pdf_preview_url(name)
-        current_pdf_path = (
-            web_path if original_path and original_path.exists() else None
-        )
+        original_path = None
+        relative_parent = ""
+        if settings.app_doc_path:
+            ori_root = (Path(settings.app_doc_path) / ORI_PDF_DIR).resolve()
+            try:
+                md_root = (Path(settings.app_doc_path) / REF_MD_DIR).resolve()
+                relative_md = Path(path).resolve().relative_to(md_root)
+                relative_parent = relative_md.parent.as_posix()
+                if relative_parent == ".":
+                    relative_parent = ""
+                candidate = ori_root / relative_md.with_suffix(".pdf")
+                if candidate.exists():
+                    original_path = candidate
+            except (ValueError, OSError):
+                pass
+            if original_path is None:
+                # 兼容旧版平铺导出的 PDF
+                legacy_path = ori_root / f"{name}.pdf"
+                if legacy_path.exists():
+                    original_path = legacy_path
+                    relative_parent = ""
+        web_path = build_pdf_preview_url(name, relative_parent)
+        current_pdf_path = web_path if original_path else None
         preview_pdf_btn.set_visibility(bool(current_pdf_path))
         preview_content.content = highlighted_html
         preview_title.update()

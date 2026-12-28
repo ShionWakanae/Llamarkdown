@@ -81,6 +81,11 @@ def test_build_pdf_preview_url_encodes_filename(webui):
     assert url == "/static/ori_pdf/%E6%89%8B%E5%86%8C%20%231.pdf"
 
 
+def test_build_pdf_preview_url_encodes_relative_parent(webui):
+    url = webui["build_pdf_preview_url"]("manual", "目录 A/sub")
+    assert url == "/static/ori_pdf/%E7%9B%AE%E5%BD%95%20A/sub/manual.pdf"
+
+
 def test_send_message_disables_quick_buttons_and_persists_error_history():
     src = WEBUI_PATH.read_text(encoding="utf-8")
     assert "quick_question_buttons" in src
