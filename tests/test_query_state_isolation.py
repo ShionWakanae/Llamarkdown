@@ -137,6 +137,21 @@ def test_concurrent_queries_do_not_share_cache_state():
     assert resp_b["need_cache"] is False
 
 
+def test_presentation_fallback_preserves_user_intent():
+    answer_cache = types.SimpleNamespace(search=lambda **kwargs: None)
+    query_fn, query_mode = _build_query_fn(answer_cache)
+
+    analyses = {
+        "Q": QueryAnalysis("alpha", "查配置", ""),
+    }
+    engine = FakeEngine(analyses)
+    events = _collect(query_fn(engine, "Q", query_mode.NORMAL))
+    resp = next(e for e in events if e["type"] == "response")
+
+    assert resp["last_user_intent"] == "查配置"
+    assert resp["last_presentation_intent"] == "intro"
+
+
 def _build_service_fn(fake_engine, answer_cache):
     ns = {
         "time": time,
