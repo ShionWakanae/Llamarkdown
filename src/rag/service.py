@@ -81,6 +81,63 @@ def sanitize_query(query: str) -> str:
     return cleaned.strip()
 
 
+class ThinkStreamParser:
+    """流式解析 <think>...</think> 推理块，支持标签跨 chunk 拆分与块内混排正文。"""
+
+    OPEN_TAG = "<think>"
+    CLOSE_TAG = "</think>"
+
+    def __init__(self):
+        self.in_think = False
+        self.buffer = ""
+
+    @staticmethod
+    def _partial_tag_suffix(text, tag):
+        max_len = min(len(text), len(tag) - 1)
+        for n in range(max_len, 0, -1):
+            if text[-n:].lower() == tag[:n]:
+                return n
+        return 0
+
+    def feed(self, text):
+        reasoning_parts = []
+        answer_parts = []
+        buf = self.buffer + text
+        self.buffer = ""
+        while buf:
+            lower = buf.lower()
+            if self.in_think:
+                idx = lower.find(self.CLOSE_TAG)
+                if idx == -1:
+                    keep = self._partial_tag_suffix(buf, self.CLOSE_TAG)
+                    reasoning_parts.append(buf[: len(buf) - keep])
+                    self.buffer = buf[len(buf) - keep :]
+                    break
+                reasoning_parts.append(buf[:idx])
+                buf = buf[idx + len(self.CLOSE_TAG) :]
+                self.in_think = False
+            else:
+                idx = lower.find(self.OPEN_TAG)
+                if idx == -1:
+                    keep = self._partial_tag_suffix(buf, self.OPEN_TAG)
+                    answer_parts.append(buf[: len(buf) - keep])
+                    self.buffer = buf[len(buf) - keep :]
+                    break
+                answer_parts.append(buf[:idx])
+                buf = buf[idx + len(self.OPEN_TAG) :]
+                self.in_think = True
+        return "".join(reasoning_parts), "".join(answer_parts)
+
+    def flush(self):
+        remaining = self.buffer
+        self.buffer = ""
+        if not remaining:
+            return "", ""
+        if self.in_think:
+            return remaining, ""
+        return "", remaining
+
+
 class RagService:
     def get_token_usage(self):
         return engine.get_usage_snapshot()
@@ -245,8 +302,7 @@ class RagService:
         got_answer = False
         full_answer = []
         llm_start = time.perf_counter()
-        think_start = False
-        think_end = False
+        think_parser = ThinkStreamParser()
         for chunk in response["stream"]:
             if isinstance(chunk, str):
                 token = chunk
@@ -255,45 +311,72 @@ class RagService:
                     chunk,
                     "text",
                     "",
-                )
+                ) or ""
 
             if token:
-                # handle <think></think> block as reasoning
-                if not think_start and "<think>" in token.lower():
-                    think_start = True
-                if think_start and not think_end:
+                reasoning_text, answer_text = think_parser.feed(token)
+                if reasoning_text:
                     yield {
                         "type": "reasoning",
-                        "text": token,
+                        "text": reasoning_text,
                     }
-                    if "</think>" in token.lower():
-                        think_end = True
-                    continue
-                got_answer = True
-                full_answer.append(token)
-                yield {
-                    "type": "token",
-                    "text": token,
-                }
+                if answer_text:
+                    got_answer = True
+                    full_answer.append(answer_text)
+                    yield {
+                        "type": "token",
+                        "text": answer_text,
+                    }
             else:
                 raw = getattr(
                     chunk,
                     "raw",
                     None,
                 )
-                if not raw.choices:
+                choices = None
+                if isinstance(raw, dict):
+                    choices = raw.get("choices")
+                elif raw is not None:
+                    choices = getattr(raw, "choices", None)
+                if not choices:
                     continue
-                delta = raw.choices[0].delta
-                if delta:
-                    tmp_reasoning = ""
-                    if hasattr(delta, "reasoning_content") and delta.reasoning_content:
-                        tmp_reasoning = delta.reasoning_content
-                    if hasattr(delta, "reasoning") and delta.reasoning:
-                        tmp_reasoning = delta.reasoning
+                first_choice = choices[0]
+                delta = (
+                    first_choice.get("delta")
+                    if isinstance(first_choice, dict)
+                    else getattr(first_choice, "delta", None)
+                )
+                if not delta:
+                    continue
+                if isinstance(delta, dict):
+                    tmp_reasoning = (
+                        delta.get("reasoning_content")
+                        or delta.get("reasoning")
+                        or ""
+                    )
+                else:
+                    tmp_reasoning = (
+                        getattr(delta, "reasoning_content", "") or ""
+                    ) or (getattr(delta, "reasoning", "") or "")
+                if tmp_reasoning:
                     yield {
                         "type": "reasoning",
                         "text": tmp_reasoning,
                     }
+
+        reasoning_tail, answer_tail = think_parser.flush()
+        if reasoning_tail:
+            yield {
+                "type": "reasoning",
+                "text": reasoning_tail,
+            }
+        if answer_tail:
+            got_answer = True
+            full_answer.append(answer_tail)
+            yield {
+                "type": "token",
+                "text": answer_tail,
+            }
 
         llm_ms = round(
             (time.perf_counter() - llm_start) * 1000,

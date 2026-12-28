@@ -24,6 +24,15 @@ def _load_method(path: Path, class_name: str, method_name: str, namespace: dict)
     return namespace[method_name]
 
 
+def _load_class(path: Path, class_name: str, namespace: dict):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    cls = next(
+        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name
+    )
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), namespace)
+    return namespace[class_name]
+
+
 class QueryAnalysis:
     def __init__(self, retrieval_query, user_intent, presentation_intent):
         self.question_type = "RAG"
@@ -142,6 +151,7 @@ def _build_service_fn(fake_engine, answer_cache):
         "engine": fake_engine,
         "answer_cache": answer_cache,
     }
+    _load_class(SERVICE_PATH, "ThinkStreamParser", ns)
     return _load_method(SERVICE_PATH, "RagService", "_stream_answer", ns)
 
 
