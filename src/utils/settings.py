@@ -1,4 +1,5 @@
 import os
+import posixpath
 from dotenv import load_dotenv
 from utils.myLLM import MyLLM
 from llama_index.postprocessor.flag_embedding_reranker import (
@@ -20,19 +21,40 @@ DICT_PATH = str(PROJECT_ROOT / "storage" / "dict")
 
 
 def rewrite_image_paths(md_str: str, path: str) -> str:
-    ref_md_path = Path(settings.app_doc_path) / REF_MD_DIR
-    relative_dir = Path(path).parent.relative_to(ref_md_path).as_posix()
+    ref_md_root = (Path(settings.app_doc_path) / REF_MD_DIR).resolve()
+    try:
+        relative_dir = Path(path).resolve().parent.relative_to(ref_md_root).as_posix()
+    except ValueError:
+        # 路径不在 ref_md 目录下时原样返回，避免整个查询/预览失败
+        return md_str
+    if relative_dir == ".":
+        relative_dir = ""
+
+    _EXTERNAL_URL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
     def repl(m):
-        image_path = m.group(2).replace("\\", "/")
-        full_path = f"/static/ref_md/{relative_dir}/{image_path}"
-        return f"![{m.group(1)}]({full_path})"
+        image_path = m.group(2).strip().replace("\\", "/")
+        # 空路径、锚点、外链（https:// 等）、协议相对地址、已改写的静态路径保持原样
+        if (
+            not image_path
+            or image_path.startswith("#")
+            or image_path.startswith("//")
+            or image_path.startswith("/static/ref_md/")
+            or _EXTERNAL_URL_RE.match(image_path)
+        ):
+            return m.group(0)
+
+        clean_path = image_path.lstrip("/")
+        if relative_dir:
+            clean_path = posixpath.join(relative_dir, clean_path)
+        clean_path = posixpath.normpath(clean_path)
+        return f"![{m.group(1)}](/static/ref_md/{clean_path})"
 
     return re.sub(
         r"!\[(.*?)\]\((.*?)\)",
         repl,
         md_str,
-    ).replace("//", "/")
+    )
 
 
 class Settings:
