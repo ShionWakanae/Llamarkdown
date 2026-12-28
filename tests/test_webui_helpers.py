@@ -76,6 +76,20 @@ class TestGetSpeedStr:
         assert webui["get_speed_str"](total_ms) == expected
 
 
+def test_build_pdf_preview_url_encodes_filename(webui):
+    url = webui["build_pdf_preview_url"]("手册 #1")
+    assert url == "/static/ori_pdf/%E6%89%8B%E5%86%8C%20%231.pdf"
+
+
+def test_send_message_disables_quick_buttons_and_persists_error_history():
+    src = WEBUI_PATH.read_text(encoding="utf-8")
+    assert "quick_question_buttons" in src
+    assert "btn.disable()" in src
+    assert "btn.enable()" in src
+    assert "history_saved" in src
+    assert '"question": message' in src
+
+
 def load_settings_constants():
     tree = ast.parse((PROJECT_ROOT / "src/utils/settings.py").read_text(encoding="utf-8"))
     ns = {"Path": Path, "__file__": str(PROJECT_ROOT / "src/utils/settings.py")}

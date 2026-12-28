@@ -8,6 +8,7 @@ import threading
 from queue import Empty, Queue
 import traceback
 import time
+from urllib.parse import quote
 import markdown
 from nicegui import ui, app, context
 from rich import print
@@ -68,6 +69,11 @@ def get_speed_str(total_ms: float) -> str:
     else:
         speed_str = "🐢"
     return speed_str
+
+
+def build_pdf_preview_url(name: str) -> str:
+    """构造用于浏览器打开的 PDF 静态路径，对文件名做 URL 编码。"""
+    return f"/static/ori_pdf/{quote(f'{name}.pdf', safe='')}"
 
 
 def auth_guard() -> bool:
@@ -642,7 +648,7 @@ def main():
             if settings.app_doc_path
             else None
         )
-        web_path = f"/static/ori_pdf/{name}.pdf"
+        web_path = build_pdf_preview_url(name)
         current_pdf_path = (
             web_path if original_path and original_path.exists() else None
         )
@@ -755,10 +761,12 @@ def main():
                         "EPSSER",
                     ]
 
+                    quick_question_buttons = []
                     for q in quick_questions:
-                        ui.button(q, on_click=lambda msg=q: send_message(msg)).props(
-                            "flat dense size=sm"
-                        )
+                        btn = ui.button(
+                            q, on_click=lambda msg=q: send_message(msg)
+                        ).props("flat dense size=sm")
+                        quick_question_buttons.append(btn)
                     switch_debug = ui.switch(
                         "debug", on_change=lambda e: show_hide_debug_panel(e.value)
                     )
@@ -1026,6 +1034,9 @@ def main():
             ):
                 # 提前初始化：异常若发生在 UI 创建前，except/finally 仍需可用
                 partial_text = ""
+                message = None
+                qtime = ""
+                history_saved = False
                 assistant_stage_spinner = None
                 assistant_answer_spinner = None
                 assistant_reasoning = None
@@ -1055,6 +1066,8 @@ def main():
                     clear_badge.set_background_color("gray")
 
                     input_box.disable()
+                    for btn in quick_question_buttons:
+                        btn.disable()
                     switch_debug.set_value(False)
                     switch_debug.set_enabled(False)
                     print("=" * 60)
@@ -1405,6 +1418,7 @@ def main():
                         if sources_container:
                             sources_container.delete()
                     chat_history.append(history_item)
+                    history_saved = True
                     if len(chat_history) > MAX_HISTORY:
                         del chat_history[:-MAX_HISTORY]
 
@@ -1415,8 +1429,29 @@ def main():
                     log(e)
                     print(traceback.format_exc())
                     if assistant_message:
-                        assistant_message.content = rendered_html
+                        assistant_message.content = _sanitize_rendered_html(
+                            rendered_html
+                        )
                         assistant_message.update()
+                        if message and not history_saved:
+                            chat_history.append(
+                                {
+                                    "question": message,
+                                    "qtime": qtime,
+                                    "trace": (
+                                        trace_message_ui.content
+                                        if trace_message_ui
+                                        else ""
+                                    ),
+                                    "answer": assistant_message.content,
+                                    "atime": atime,
+                                    "confirm": query_mode == QueryMode.CONFIRM_RAG,
+                                    "sources": [],
+                                }
+                            )
+                            history_saved = True
+                            if len(chat_history) > MAX_HISTORY:
+                                del chat_history[:-MAX_HISTORY]
                 finally:
                     if stop_event is not None:
                         stop_event.set()
@@ -1440,6 +1475,8 @@ def main():
                     clear_badge.set_text(f"{len(chat_history)}")
                     clear_badge.set_background_color("red")
                     input_box.enable()
+                    for btn in quick_question_buttons:
+                        btn.enable()
 
             # enter submit
             input_box.on(
