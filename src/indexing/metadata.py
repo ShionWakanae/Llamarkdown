@@ -1,9 +1,13 @@
 import yaml
 import re
 import copy
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+METADATA_RULES_PATH = PROJECT_ROOT / "metadata_rules.yaml"
 
 with open(
-    "metadata_rules.yaml",
+    METADATA_RULES_PATH,
     "r",
     encoding="utf-8",
 ) as f:
