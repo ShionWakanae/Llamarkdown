@@ -9,11 +9,9 @@ from enum import Enum
 from rich import print
 from transformers.utils import logging
 from llama_index.core.base.llms.types import CompletionResponse
-from llama_index.postprocessor.flag_embedding_reranker import FlagEmbeddingReranker
 from llama_index.core.retrievers import QueryFusionRetriever
 from llama_index.retrievers.bm25 import BM25Retriever
 from llama_index.core.schema import NodeWithScore, TextNode
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 import chromadb
 from llama_index.vector_stores.chroma import ChromaVectorStore
 from llama_index.core import VectorStoreIndex
@@ -667,11 +665,7 @@ class RagEngine:
         chroma_collection = chroma_client.get_or_create_collection("docs")
         vector_store = ChromaVectorStore(chroma_collection=chroma_collection)
 
-        rag_embed_model = HuggingFaceEmbedding(
-            model_name=settings.embedding_model,
-            device=settings.embedding_device_query,
-            embed_batch_size=8,
-        )
+        rag_embed_model = settings.get_query_embed_model()
 
         index = VectorStoreIndex.from_vector_store(
             vector_store,
@@ -730,11 +724,7 @@ class RagEngine:
             use_async=False,
         )
 
-        self.reranker = FlagEmbeddingReranker(
-            model=settings.reranker_model,
-            top_n=settings.retrieval_rerank_top_n_max,
-            use_fp16=True,
-        )
+        self.reranker = settings.reranker
 
     def query(
         self,

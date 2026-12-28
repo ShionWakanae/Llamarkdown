@@ -5,6 +5,7 @@ from utils.myLLM import MyLLM
 from llama_index.postprocessor.flag_embedding_reranker import (
     FlagEmbeddingReranker,
 )
+from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from pathlib import Path
 import re
 
@@ -137,7 +138,19 @@ class Settings:
         self.reranker = FlagEmbeddingReranker(
             model=self.reranker_model,
             top_n=self.retrieval_rerank_top_n_max,
+            use_fp16=True,
         )
+        self._query_embed_model = None
+
+    def get_query_embed_model(self):
+        """Lazily create and share the query-side embedding model."""
+        if self._query_embed_model is None:
+            self._query_embed_model = HuggingFaceEmbedding(
+                model_name=self.embedding_model,
+                device=self.embedding_device_query,
+                embed_batch_size=8,
+            )
+        return self._query_embed_model
 
     def _required(self, key: str):
         value = os.getenv(key)

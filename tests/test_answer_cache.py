@@ -70,7 +70,9 @@ def _load_cache_class(tmp_path):
         "np": _fake_numpy(),
         "HuggingFaceEmbedding": _FakeEmbeddingModel,
         "settings": types.SimpleNamespace(
-            app_doc_path=str(tmp_path), embedding_model="fake"
+            app_doc_path=str(tmp_path),
+            embedding_model="fake",
+            get_query_embed_model=lambda: _FakeEmbeddingModel(),
         ),
         "CACHE_DB_PATH": str(tmp_path / "cache.db"),
         "REF_MD_DIR": "ref_md",

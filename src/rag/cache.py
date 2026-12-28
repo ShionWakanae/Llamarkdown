@@ -5,7 +5,6 @@ import time
 import threading
 from pathlib import Path
 import numpy as np
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from utils.settings import settings, CACHE_DB_PATH, REF_MD_DIR
 from utils.logger import logger
 
@@ -113,11 +112,7 @@ class AnswerCache:
             )
             self.conn.commit()
 
-        self.embed_model = HuggingFaceEmbedding(
-            model_name=settings.embedding_model,
-            device="cpu",
-            embed_batch_size=8,
-        )
+        self.embed_model = settings.get_query_embed_model()
 
         self.knowledge_hash = self.build_knowledge_hash()
         self._knowledge_hash_cache = (time.monotonic(), self.knowledge_hash)
