@@ -2,6 +2,7 @@ import sqlite3
 import json
 import hashlib
 import time
+import threading
 from pathlib import Path
 import numpy as np
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
@@ -9,6 +10,9 @@ from utils.settings import settings, CACHE_DB_PATH, REF_MD_DIR
 from utils.logger import logger
 
 log = logger.log
+
+MAX_CACHE_ENTRIES = 2000
+KNOWLEDGE_HASH_TTL = 30.0
 
 
 def serialize_source_nodes(nodes):
@@ -54,34 +58,60 @@ class AnswerCache:
             exist_ok=True,
         )
 
+        self._lock = threading.RLock()
+        self._hash_lock = threading.Lock()
+        self._knowledge_hash_cache = None
+
         self.conn = sqlite3.connect(
             CACHE_DB_PATH,
             check_same_thread=False,
+            timeout=30,
         )
 
-        self.conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS answer_cache (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+        with self._lock:
+            # 并发读写：WAL + busy_timeout，避免多线程同时查询/写入时 database is locked
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA busy_timeout=30000")
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS answer_cache (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
 
-                cache_key TEXT,
-                retrieval_query TEXT,
-                presentation_intent TEXT,
-                user_intent TEXT,
+                    cache_key TEXT,
+                    retrieval_query TEXT,
+                    presentation_intent TEXT,
+                    user_intent TEXT,
 
-                answer TEXT,
+                    answer TEXT,
 
-                source_nodes TEXT,
+                    source_nodes TEXT,
 
-                embedding TEXT,
+                    embedding TEXT,
 
-                knowledge_hash TEXT,
+                    knowledge_hash TEXT,
 
-                created_at INTEGER
+                    created_at INTEGER
+                )
+                """
             )
-            """
-        )
-        self.conn.commit()
+            # 清理历史重复项后建立唯一索引，防止同一问题重复写入导致表无限增长
+            self.conn.execute(
+                """
+                DELETE FROM answer_cache
+                WHERE id NOT IN (
+                    SELECT MAX(id)
+                    FROM answer_cache
+                    GROUP BY knowledge_hash, cache_key
+                )
+                """
+            )
+            self.conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_answer_cache_key
+                ON answer_cache (knowledge_hash, cache_key)
+                """
+            )
+            self.conn.commit()
 
         self.embed_model = HuggingFaceEmbedding(
             model_name=settings.embedding_model,
@@ -90,6 +120,7 @@ class AnswerCache:
         )
 
         self.knowledge_hash = self.build_knowledge_hash()
+        self._knowledge_hash_cache = (time.monotonic(), self.knowledge_hash)
         deleted = self.invalidate_old_cache()
         cache_delete_msg = "" if deleted == 0 else f", {deleted} old entries removed"
         log(f"[Cache] ready{cache_delete_msg}")
@@ -149,6 +180,17 @@ class AnswerCache:
         joined = "\n".join(base)
         return hashlib.md5(joined.encode("utf-8")).hexdigest()
 
+    def get_knowledge_hash(self):
+        """带 TTL 的知识库指纹缓存，避免每次查询/写入都全量扫描 ref_md。"""
+        now = time.monotonic()
+        with self._hash_lock:
+            cached = self._knowledge_hash_cache
+            if cached is not None and (now - cached[0]) < KNOWLEDGE_HASH_TTL:
+                return cached[1]
+            value = self.build_knowledge_hash()
+            self._knowledge_hash_cache = (now, value)
+            return value
+
     # search cache
     def search(
         self,
@@ -158,7 +200,7 @@ class AnswerCache:
         threshold=0.93,
         top_k=5,
     ):
-        knowledge_hash = self.build_knowledge_hash()
+        knowledge_hash = self.get_knowledge_hash()
         cache_query = self.build_cache_query(
             retrieval_query=retrieval_query,
             presentation_intent=presentation_intent,
@@ -166,23 +208,26 @@ class AnswerCache:
         )
 
         query_emb = self.embed_text(cache_query)
-        rows = self.conn.execute(
-            """
-            SELECT
-                id,
-                answer,
-                source_nodes,
-                embedding,
-                retrieval_query,
-                presentation_intent,
-                user_intent
-            FROM answer_cache
-            WHERE knowledge_hash = ?
-            ORDER BY id DESC
-            LIMIT 1000
-            """,
-            (knowledge_hash,),
-        ).fetchall()
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT
+                    id,
+                    answer,
+                    source_nodes,
+                    embedding,
+                    retrieval_query,
+                    presentation_intent,
+                    user_intent
+                FROM answer_cache
+                WHERE knowledge_hash = ?
+                  AND presentation_intent = ?
+                  AND retrieval_query = ?
+                ORDER BY id DESC
+                LIMIT 1000
+                """,
+                (knowledge_hash, presentation_intent, retrieval_query),
+            ).fetchall()
 
         scored = []
         for row in rows:
@@ -201,13 +246,6 @@ class AnswerCache:
                     json.loads(embedding_json),
                     dtype=np.float32,
                 )
-                source_nodes = []
-
-                if serialized_nodes:
-                    try:
-                        source_nodes = json.loads(serialized_nodes)
-                    except Exception:
-                        pass
                 score = self.cosine_similarity(
                     query_emb,
                     emb,
@@ -225,7 +263,7 @@ class AnswerCache:
                         "id": cache_id,
                         "score": score,
                         "answer": answer,
-                        "source_nodes": source_nodes,
+                        "_serialized_nodes": serialized_nodes,
                         "retrieval_query": cached_query,
                         "presentation_intent": cached_presentation,
                         "user_intent": cached_user_intent,
@@ -248,6 +286,16 @@ class AnswerCache:
         if best["score"] < threshold:
             return None
 
+        for item in top_results:
+            serialized_nodes = item.pop("_serialized_nodes", None)
+            source_nodes = []
+            if serialized_nodes:
+                try:
+                    source_nodes = json.loads(serialized_nodes)
+                except Exception:
+                    pass
+            item["source_nodes"] = source_nodes
+
         return {
             "best": best,
             "top_results": top_results,
@@ -255,18 +303,19 @@ class AnswerCache:
 
     # delete old cache
     def invalidate_old_cache(self):
-        cursor = self.conn.execute(
-            """
-            DELETE FROM answer_cache
-            WHERE knowledge_hash <> ?
-            """,
-            (self.knowledge_hash,),
-        )
-        deleted = cursor.rowcount
-        self.conn.commit()
-        if deleted > 0:
-            self.conn.execute("VACUUM")
-        return deleted
+        with self._lock:
+            cursor = self.conn.execute(
+                """
+                DELETE FROM answer_cache
+                WHERE knowledge_hash <> ?
+                """,
+                (self.knowledge_hash,),
+            )
+            deleted = cursor.rowcount
+            self.conn.commit()
+            if deleted > 0:
+                self.conn.execute("VACUUM")
+            return deleted
 
     # save cache
     def save(
@@ -298,7 +347,7 @@ class AnswerCache:
         ):
             return False
 
-        knowledge_hash = self.build_knowledge_hash()
+        knowledge_hash = self.get_knowledge_hash()
         cache_query = self.build_cache_query(
             retrieval_query=retrieval_query,
             presentation_intent=presentation_intent,
@@ -312,34 +361,55 @@ class AnswerCache:
         )
 
         cache_key = hashlib.md5(cache_query.encode("utf-8")).hexdigest()
-        self.conn.execute(
-            """
-            INSERT INTO answer_cache (
-                cache_key,
-                retrieval_query,
-                presentation_intent,
-                user_intent,
-                answer,
-                source_nodes,
-                embedding,
-                knowledge_hash,
-                created_at
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO answer_cache (
+                    cache_key,
+                    retrieval_query,
+                    presentation_intent,
+                    user_intent,
+                    answer,
+                    source_nodes,
+                    embedding,
+                    knowledge_hash,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(knowledge_hash, cache_key) DO UPDATE SET
+                    retrieval_query = excluded.retrieval_query,
+                    presentation_intent = excluded.presentation_intent,
+                    user_intent = excluded.user_intent,
+                    answer = excluded.answer,
+                    source_nodes = excluded.source_nodes,
+                    embedding = excluded.embedding,
+                    created_at = excluded.created_at
+                """,
+                (
+                    cache_key,
+                    retrieval_query,
+                    presentation_intent,
+                    user_intent,
+                    answer,
+                    serialized_nodes,
+                    embedding_json,
+                    knowledge_hash,
+                    int(time.time()),
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                cache_key,
-                retrieval_query,
-                presentation_intent,
-                user_intent,
-                answer,
-                serialized_nodes,
-                embedding_json,
-                knowledge_hash,
-                int(time.time()),
-            ),
-        )
-        self.conn.commit()
+            # 仅保留最新 MAX_CACHE_ENTRIES 条，避免缓存表无限增长
+            self.conn.execute(
+                """
+                DELETE FROM answer_cache
+                WHERE id NOT IN (
+                    SELECT id FROM answer_cache
+                    ORDER BY id DESC
+                    LIMIT ?
+                )
+                """,
+                (MAX_CACHE_ENTRIES,),
+            )
+            self.conn.commit()
         return True
 
 
