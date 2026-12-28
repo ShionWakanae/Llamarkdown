@@ -151,6 +151,7 @@ class RagService:
                     "llm_ms": 0,
                     "total_ms": total_ms,
                     "retrieval": [],
+                    "usage": usage.to_dict(),
                 }
                 return
             else:
@@ -212,6 +213,7 @@ class RagService:
                         "llm_ms": 0,
                         "total_ms": total_ms,
                         "retrieval": [],
+                        "usage": usage.to_dict(),
                     }
                     return
                 is_cached = event.get(
@@ -356,7 +358,7 @@ class RagService:
 
         final_answer = "".join(full_answer).strip()
         # save semantic cache
-        if final_answer and (not is_cached) and engine.need_cache:
+        if final_answer and (not is_cached) and response.get("need_cache", False):
             try:
                 if answer_cache.save(
                     retrieval_query=last_retrieval_query,

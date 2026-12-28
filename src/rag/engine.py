@@ -411,7 +411,6 @@ class RagEngine:
         self._usage_var = contextvars.ContextVar("rag_usage", default=None)
         self._default_usage = UsageCollector()
         self._last_usage = None
-        self.need_cache = True
         log("[Engine] Ready")
 
     @property
@@ -742,7 +741,9 @@ class RagEngine:
         question,
         query_mode=QueryMode.NORMAL,
     ):
-        self.need_cache = True
+        # 请求级状态只保存在本次生成器的局部变量中，
+        # 不要挂到 self 上，避免并发查询互相覆盖。
+        need_cache = True
         rewrite_start = time.perf_counter()
         # print(query_mode)
         if query_mode == QueryMode.NORMAL or query_mode == QueryMode.CONFIRM_RAG:
@@ -778,10 +779,10 @@ class RagEngine:
             presentation_intent = analysis.presentation_intent or ""
             if not retrieval_query:
                 retrieval_query = question
-                self.need_cache = False
+                need_cache = False
             if not user_intent:
                 user_intent = "获取信息"
-                self.need_cache = False
+                need_cache = False
             if not presentation_intent:
                 presentation_intent = "intro"
                 user_intent = "获取信息"
@@ -795,11 +796,11 @@ class RagEngine:
             presentation_intent = "intro"
             log(f"[Rewrite] 强制查: {user_intent} ({presentation_intent})")
             log(f"[Rewrite] 关键词: {retrieval_query}", False)
-            self.need_cache = False
+            need_cache = False
 
-        if not self.need_cache:
+        if not need_cache:
             tokens = analyze_tokens(retrieval_query)
-            self.need_cache = (
+            need_cache = (
                 tokens["english_count"] == 1 and tokens["chinese_count"] == 0
             )
         timing = round((time.perf_counter() - rewrite_start) * 1000, 2)
@@ -816,9 +817,6 @@ class RagEngine:
             "message": (f"我将查询 {retrieval_query}({presentation_intent})的资料"),
             "timing": timing,
         }
-        self.last_retrieval_query = retrieval_query
-        self.last_presentation_intent = presentation_intent
-        self.last_user_intent = user_intent
 
         cache_hit = answer_cache.search(
             retrieval_query=retrieval_query,
@@ -844,6 +842,10 @@ class RagEngine:
                     "source_nodes",
                     [],
                 ),
+                "need_cache": need_cache,
+                "last_retrieval_query": retrieval_query,
+                "last_presentation_intent": presentation_intent,
+                "last_user_intent": user_intent,
             }
             return
 
@@ -1026,9 +1028,10 @@ class RagEngine:
             "question_type": "RAG",
             "stream": stream,
             "source_nodes": nodes_selected,
-            "last_retrieval_query": self.last_retrieval_query,
-            "last_presentation_intent": self.last_presentation_intent,
-            "last_user_intent": self.last_user_intent,
+            "need_cache": need_cache,
+            "last_retrieval_query": retrieval_query,
+            "last_presentation_intent": presentation_intent,
+            "last_user_intent": user_intent,
         }
 
     def _rough_token_count(self, text: str) -> int:
