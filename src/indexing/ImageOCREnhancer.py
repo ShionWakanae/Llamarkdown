@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import traceback
 from pathlib import Path
@@ -77,10 +78,51 @@ class ImageOCREnhancer:
                 "skip_small": 0,
                 "skip_existing": 0,
                 "missing_image": 0,
+                "invalid_path": 0,
             }
         )
         # runtime memory cache
         self.caption_cache = {}
+        self.root_dir = None
+
+    def _resolve_image_path(
+        self,
+        md_path: Path,
+        image_rel_path: str,
+        root_dir=None,
+    ):
+        """Resolve an image reference and ensure it stays inside the allowed root."""
+        raw = (image_rel_path or "").strip()
+        if raw.startswith("<") and raw.endswith(">"):
+            raw = raw[1:-1].strip()
+        if not raw or raw.startswith("//"):
+            return None
+        # Reject external URLs (but keep Windows drive paths for containment check).
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw) and not re.match(
+            r"^[a-zA-Z]:[\\/]", raw
+        ):
+            return None
+
+        root = root_dir if root_dir is not None else self.root_dir
+        if root is None:
+            root = md_path.parent
+        try:
+            root_path = Path(root).resolve()
+            candidate = Path(raw)
+            if candidate.is_absolute():
+                resolved = candidate.resolve()
+            else:
+                resolved = (md_path.parent / candidate).resolve()
+            norm_root = os.path.normcase(str(root_path))
+            norm_path = os.path.normcase(str(resolved))
+            if not (
+                norm_path == norm_root
+                or norm_path.startswith(norm_root + os.sep)
+            ):
+                return None
+            return resolved
+        except (OSError, ValueError):
+            return None
 
     def _normalize_image_filename(
         self,
@@ -88,6 +130,7 @@ class ImageOCREnhancer:
         image_rel_path: str,
         rename_counter: int,
         rename_map: dict,
+        root_dir=None,
     ):
         """
         Rename ugly/long image filenames into:
@@ -105,7 +148,11 @@ class ImageOCREnhancer:
         #
         # resolve original path
         #
-        original_path = (md_path.parent / image_rel_path).resolve()
+        original_path = self._resolve_image_path(
+            md_path, image_rel_path, root_dir=root_dir
+        )
+        if original_path is None:
+            return image_rel_path, None, rename_counter
 
         #
         # already renamed in current markdown
@@ -207,7 +254,8 @@ class ImageOCREnhancer:
         self,
         root_dir: str,
     ):
-        root = Path(root_dir)
+        root = Path(root_dir).resolve()
+        self.root_dir = root
         md_files = list(root.rglob("*.md"))
         for md_file in md_files:
             if self.debug:
@@ -246,6 +294,7 @@ class ImageOCREnhancer:
     def process_markdown_file(
         self,
         md_path: Path,
+        root_dir=None,
     ):
         rename_counter = 1
         rename_map = {}
@@ -272,12 +321,24 @@ class ImageOCREnhancer:
                     end="",
                     flush=True,
                 )
-            image_rel_path = image_match.group(2)
-            image_path = (md_path.parent / image_rel_path).resolve()
+            image_rel_path = image_match.group(2).strip()
+            image_path = self._resolve_image_path(
+                md_path,
+                image_rel_path,
+                root_dir=root_dir,
+            )
+            # invalid / outside-root path: keep original line untouched
+            if image_path is None:
+                log(f"[OCR+] rejected image path: {image_rel_path}")
+                self.stats["invalid_path"] += 1
+                new_lines.append(line)
+                i += 1
+                continue
             # image file is missing
             if not image_path.exists():
                 log(f"[OCR+] missing image: {image_path.name}")
                 self.stats["missing_image"] += 1
+                new_lines.append(line)
                 i += 1
                 continue
 
@@ -291,7 +352,12 @@ class ImageOCREnhancer:
                 image_rel_path=image_rel_path,
                 rename_counter=rename_counter,
                 rename_map=rename_map,
+                root_dir=root_dir,
             )
+            if image_path is None:
+                new_lines.append(line)
+                i += 1
+                continue
 
             new_image_line = f"![{image_match.group(1)}]({image_rel_path})"
             new_lines.append(new_image_line)
