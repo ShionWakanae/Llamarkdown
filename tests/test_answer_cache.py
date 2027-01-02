@@ -156,6 +156,39 @@ def test_knowledge_hash_is_cached_within_ttl(tmp_path):
     assert calls["n"] == 1
 
 
+def test_embedding_is_skipped_without_candidates_and_reused_between_search_and_save(
+    tmp_path,
+):
+    ns, Cache = _load_cache_class(tmp_path)
+    cache = Cache()
+
+    class _CountingEmbeddingModel:
+        def __init__(self, inner):
+            self.inner = inner
+            self.calls = 0
+
+        def get_text_embedding(self, text):
+            self.calls += 1
+            return self.inner.get_text_embedding(text)
+
+    counter = _CountingEmbeddingModel(cache.embed_model)
+    cache.embed_model = counter
+
+    # 无候选行：search 不应计算 embedding
+    assert cache.search("query x", "intro", "u") is None
+    assert counter.calls == 0
+
+    # 首次 save 计算一次
+    assert cache.save("query x", "intro", "u", "answer " * 5, [])
+    assert counter.calls == 1
+
+    # 同一问题的 search / save 复用已有向量，不重复计算
+    assert cache.search("query x", "intro", "u") is not None
+    assert counter.calls == 1
+    assert cache.save("query x", "intro", "u", "another answer " * 3, [])
+    assert counter.calls == 1
+
+
 def test_save_prunes_rows_beyond_max_entries(tmp_path):
     ns, Cache = _load_cache_class(tmp_path)
     ns["MAX_CACHE_ENTRIES"] = 3

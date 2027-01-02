@@ -51,6 +51,9 @@ def serialize_source_nodes(nodes):
 
 
 class AnswerCache:
+    # 有界 embedding 记忆缓存大小（搜索结果与写入共用同一份向量）
+    EMBEDDING_MEMO_SIZE = 128
+
     def __init__(self):
         Path(CACHE_DB_PATH).parent.mkdir(
             parents=True,
@@ -59,6 +62,8 @@ class AnswerCache:
 
         self._lock = threading.RLock()
         self._hash_lock = threading.Lock()
+        self._embedding_lock = threading.Lock()
+        self._embedding_memo = {}
         self._knowledge_hash_cache = None
 
         self.conn = sqlite3.connect(
@@ -140,11 +145,30 @@ class AnswerCache:
 
     # embedding
     def embed_text(self, text: str):
-        emb = self.embed_model.get_text_embedding(text)
-        return np.array(
-            emb,
+        key = hashlib.md5(text.encode("utf-8")).hexdigest()
+
+        with self._embedding_lock:
+            cached = self._embedding_memo.get(key)
+            if cached is not None:
+                # LRU：命中后移到末尾，便于淘汰最久未用的向量
+                del self._embedding_memo[key]
+                self._embedding_memo[key] = cached
+                return cached
+
+        emb = np.array(
+            self.embed_model.get_text_embedding(text),
             dtype=np.float32,
         )
+
+        with self._embedding_lock:
+            # 刷新位置后写入，并按上限淘汰最旧的条目
+            self._embedding_memo.pop(key, None)
+            self._embedding_memo[key] = emb
+            while len(self._embedding_memo) > self.EMBEDDING_MEMO_SIZE:
+                oldest_key = next(iter(self._embedding_memo))
+                del self._embedding_memo[oldest_key]
+
+        return emb
 
     # cosine similarity
     def cosine_similarity(
@@ -196,13 +220,7 @@ class AnswerCache:
         top_k=5,
     ):
         knowledge_hash = self.get_knowledge_hash()
-        cache_query = self.build_cache_query(
-            retrieval_query=retrieval_query,
-            presentation_intent=presentation_intent,
-            user_intent=user_intent,
-        )
 
-        query_emb = self.embed_text(cache_query)
         with self._lock:
             rows = self.conn.execute(
                 """
@@ -223,6 +241,17 @@ class AnswerCache:
                 """,
                 (knowledge_hash, presentation_intent, retrieval_query),
             ).fetchall()
+
+        # 没有任何候选行时无需在 CPU 上计算查询 embedding
+        if not rows:
+            return None
+
+        cache_query = self.build_cache_query(
+            retrieval_query=retrieval_query,
+            presentation_intent=presentation_intent,
+            user_intent=user_intent,
+        )
+        query_emb = self.embed_text(cache_query)
 
         scored = []
         for row in rows:
@@ -349,6 +378,8 @@ class AnswerCache:
             user_intent=user_intent,
         )
 
+        # 与 search 使用同一段 cache_query；embed_text 的有界缓存会直接复用
+        # 搜索结果阶段算好的向量，避免同一问题重复做 CPU embedding。
         embedding = self.embed_text(cache_query)
         embedding_json = json.dumps(
             embedding.tolist(),

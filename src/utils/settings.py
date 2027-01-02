@@ -2,9 +2,7 @@ import os
 import posixpath
 from dotenv import load_dotenv
 from utils.myLLM import MyLLM
-from llama_index.postprocessor.flag_embedding_reranker import (
-    FlagEmbeddingReranker,
-)
+from FlagEmbedding import FlagReranker
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 from pathlib import Path
 import re
@@ -82,6 +80,9 @@ class Settings:
         # Embedding / Reranker
         self.embedding_model = self._required("EMBEDDING_MODEL")
         self.reranker_model = self._required("RERANKER_MODEL")
+        # 可选：重排模型设备（默认 cuda，显存紧张时可临时设 cpu，但会慢很多）
+        self.reranker_device = os.getenv("RERANKER_DEVICE", "cuda").strip() or "cuda"
+        self.reranker_batch_size = int(os.getenv("RERANKER_BATCH_SIZE", "16") or 16)
         self.embedding_device_index = os.getenv("EMBEDDING_DEVICE", "cuda")
         self.embedding_device_query = (
             "cpu"  # Yes!!! fixed to CPU!!! do not change this!!!
@@ -135,12 +136,27 @@ class Settings:
             max_tokens=2048,
         )
 
-        self.reranker = FlagEmbeddingReranker(
-            model=self.reranker_model,
-            top_n=self.retrieval_rerank_top_n_max,
-            use_fp16=True,
-        )
+        self._reranker = None
         self._query_embed_model = None
+
+    def get_reranker(self):
+        """Lazily create and share the reranker model.
+
+        Only query paths need it; convert/index CLIs import settings for
+        paths and chunk sizes and should not pay for loading a reranker.
+        Uses FlagReranker directly (not llama-index's wrapper) so device,
+        fp16 and batch size are configurable via RERANKER_DEVICE /
+        RERANKER_BATCH_SIZE.
+        """
+        if self._reranker is None:
+            use_fp16 = not self.reranker_device.lower().startswith("cpu")
+            self._reranker = FlagReranker(
+                self.reranker_model,
+                use_fp16=use_fp16,
+                devices=self.reranker_device,
+                batch_size=self.reranker_batch_size,
+            )
+        return self._reranker
 
     def get_query_embed_model(self):
         """Lazily create and share the query-side embedding model."""

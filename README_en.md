@@ -126,6 +126,8 @@ VISION_MODEL=qwen3.6-flash                  # Vision model
 EMBEDDING_MODEL=BAAI/bge-m3                 # Automatically downloaded from Hugging Face
 EMBEDDING_DEVICE=cuda                       # cuda or cpu
 RERANKER_MODEL=BAAI/bge-reranker-v2-m3      # Automatically downloaded from Hugging Face
+RERANKER_DEVICE=cuda                        # Reranker device (default cuda; cpu is much slower)
+RERANKER_BATCH_SIZE=16                      # Reranker batch size (lower reduces peak VRAM)
 
 CHUNK_SIZE=1024                             # Chunk size
 CHUNK_OVERLAP=80                            # Chunk overlap
@@ -147,16 +149,11 @@ PORT=7860                                   # WebUI port
 
 ### GPU Acceleration
 
-If you do not have an NVIDIA GPU, change:
-
-```ini
-EMBEDDING_DEVICE=cuda
-```
-
-to:
+If you do not have an NVIDIA GPU, change `EMBEDDING_DEVICE=cuda` and `RERANKER_DEVICE=cuda` to `cpu`:
 
 ```ini
 EMBEDDING_DEVICE=cpu
+RERANKER_DEVICE=cpu
 ```
 
 If you do have an NVIDIA GPU, install the CUDA version of PyTorch.  

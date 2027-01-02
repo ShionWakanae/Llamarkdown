@@ -9,6 +9,7 @@ log = logger.log
 class DictEngine:
     def __init__(self, dict_dir=DICT_PATH):
         self.dict_map = {}
+        self._matchers = []
         self._load_dicts(dict_dir)
         log("[DICT] Ready")
 
@@ -41,6 +42,26 @@ class DictEngine:
 
                     # 多项同名词 → list
                     self.dict_map.setdefault(key, []).append(entry)
+
+        self._build_matchers()
+
+    def _build_matchers(self):
+        """启动时一次性预编译英文术语正则；中文/混合术语保留 substring 匹配。"""
+        self._matchers = []
+        for key, entries in self.dict_map.items():
+            # 英文术语：严格 token 匹配
+            if re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+                # 允许短横线可有可无
+                escaped = re.escape(key)
+                # 把 \- 替换成 -?
+                escaped = escaped.replace(r"\-", "-?")
+                pattern = re.compile(
+                    rf"(?<![a-zA-Z0-9]){escaped}(?![a-zA-Z0-9])"
+                )
+                self._matchers.append((key, pattern, entries))
+            # 中文术语：substring
+            else:
+                self._matchers.append((key, None, entries))
 
     # def extract_terms(self, text: str) -> str:
     #     t = text.strip()
@@ -135,15 +156,10 @@ class DictEngine:
         matches = []
 
         # 找所有命中（substring）
-        for key, entries in self.dict_map.items():
+        for key, pattern, entries in self._matchers:
             # 英文术语：严格 token 匹配
-            if re.fullmatch(r"[a-zA-Z0-9_-]+", key):
-                # 允许短横线可有可无
-                escaped = re.escape(key)
-                # 把 \- 替换成 -?
-                escaped = escaped.replace(r"\-", "-?")
-                pattern = rf"(?<![a-zA-Z0-9]){escaped}(?![a-zA-Z0-9])"
-                for m in re.finditer(pattern, lowered):
+            if pattern is not None:
+                for m in pattern.finditer(lowered):
                     matches.append((key, m.start(), m.end(), entries))
 
             # 中文术语：substring
