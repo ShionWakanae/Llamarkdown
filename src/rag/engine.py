@@ -11,7 +11,7 @@ from transformers.utils import logging
 from llama_index.core.base.llms.types import CompletionResponse
 from llama_index.core.retrievers import QueryFusionRetriever
 from llama_index.retrievers.bm25 import BM25Retriever
-from llama_index.core.schema import NodeWithScore, TextNode
+from llama_index.core.schema import MetadataMode, NodeWithScore, TextNode
 import chromadb
 from llama_index.vector_stores.chroma import ChromaVectorStore
 from llama_index.core import VectorStoreIndex
@@ -401,6 +401,45 @@ Windows平台对比Linux平台，用表格展示
         return "RAG"
 
 
+class FlagRerankerPostprocessor:
+    """llama-index FlagEmbeddingReranker 的等价替代。
+
+    直接调用 FlagReranker.compute_score，保留 postprocess_nodes(nodes, query_str)
+    接口与排序语义，同时支持自定义 device / batch_size。
+    """
+
+    def __init__(self, model, top_n: int, batch_size: int):
+        self._model = model
+        self.top_n = top_n
+        self.batch_size = batch_size
+
+    def postprocess_nodes(self, nodes, query_str):
+        if not nodes:
+            return []
+
+        query_and_nodes = [
+            (
+                query_str,
+                node.node.get_content(metadata_mode=MetadataMode.EMBED),
+            )
+            for node in nodes
+        ]
+
+        scores = self._model.compute_score(
+            query_and_nodes,
+            batch_size=self.batch_size,
+        )
+        if isinstance(scores, float):
+            scores = [scores]
+        else:
+            scores = list(scores)
+
+        for node, score in zip(nodes, scores):
+            node.score = float(score)
+
+        return sorted(nodes, key=lambda x: -x.score if x.score else 0)[: self.top_n]
+
+
 class RagEngine:
     def __init__(self):
         log(f"[Engine] LLM provider: {settings.llm_api_base}")
@@ -724,7 +763,11 @@ class RagEngine:
             use_async=False,
         )
 
-        self.reranker = settings.get_reranker()
+        self.reranker = FlagRerankerPostprocessor(
+            model=settings.get_reranker(),
+            top_n=settings.retrieval_rerank_top_n_max,
+            batch_size=settings.reranker_batch_size,
+        )
 
     def query(
         self,

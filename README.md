@@ -104,6 +104,8 @@ VISION_MODEL=qwen3.6-flash                  #模型名称
 EMBEDDING_MODEL=BAAI/bge-m3                 #可以不修改，自动从hf上下载。
 EMBEDDING_DEVICE=cuda                       #默认设备为cuda，也可以设置为cpu
 RERANKER_MODEL=BAAI/bge-reranker-v2-m3      #可以不修改，自动从hf上下载。
+RERANKER_DEVICE=cuda                        #重排模型设备，默认cuda，显存紧张时可设cpu（会明显变慢）
+RERANKER_BATCH_SIZE=16                      #重排批大小，降低可减少瞬时显存峰值
 
 CHUNK_SIZE=1024                             #分块大小。
 CHUNK_OVERLAP=80                            #分块重叠区间。
@@ -124,7 +126,7 @@ PORT=7860                                   #WebUI端口
 ```
 💡关于显卡加速：
 
-没有N卡请修改`EMBEDDING_DEVICE=cuda`，改为`cpu`。  
+没有N卡请将`EMBEDDING_DEVICE=cuda`和`RERANKER_DEVICE=cuda`改为`cpu`。  
 有Nvidia显卡，请安装CUDA版本的Pytorch，如果你刚才安装了CPU版本的Pytorch，需要先卸载再安装：
 ``` shell
 pip uninstall torch torchvision torchaudio
