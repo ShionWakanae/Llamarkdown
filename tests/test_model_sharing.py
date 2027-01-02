@@ -50,6 +50,13 @@ def _load_settings_class():
 def test_settings_creates_single_shared_embedding_and_reranker():
     Settings, created = _load_settings_class()
     s = Settings()
+    # 懒加载：仅导入配置不应创建任何模型
+    assert created["reranker"] == 0
+    assert created["embedding"] == 0
+
+    reranker1 = s.get_reranker()
+    reranker2 = s.get_reranker()
+    assert reranker1 is reranker2
     assert created["reranker"] == 1
 
     model1 = s.get_query_embed_model()
@@ -63,7 +70,8 @@ def test_engine_and_cache_reuse_shared_models():
     cache_src = CACHE_PATH.read_text(encoding="utf-8")
     assert "HuggingFaceEmbedding(" not in engine_src
     assert "FlagEmbeddingReranker(" not in engine_src
-    assert "settings.reranker" in engine_src
+    assert "settings.get_reranker()" in engine_src
+    assert "settings.reranker" not in engine_src
     assert "settings.get_query_embed_model()" in engine_src
     assert "HuggingFaceEmbedding(" not in cache_src
     assert "settings.get_query_embed_model()" in cache_src

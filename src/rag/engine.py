@@ -724,7 +724,7 @@ class RagEngine:
             use_async=False,
         )
 
-        self.reranker = settings.reranker
+        self.reranker = settings.get_reranker()
 
     def query(
         self,

@@ -135,12 +135,22 @@ class Settings:
             max_tokens=2048,
         )
 
-        self.reranker = FlagEmbeddingReranker(
-            model=self.reranker_model,
-            top_n=self.retrieval_rerank_top_n_max,
-            use_fp16=True,
-        )
+        self._reranker = None
         self._query_embed_model = None
+
+    def get_reranker(self):
+        """Lazily create and share the reranker model.
+
+        Only query paths need it; convert/index CLIs import settings for
+        paths and chunk sizes and should not pay for loading a reranker.
+        """
+        if self._reranker is None:
+            self._reranker = FlagEmbeddingReranker(
+                model=self.reranker_model,
+                top_n=self.retrieval_rerank_top_n_max,
+                use_fp16=True,
+            )
+        return self._reranker
 
     def get_query_embed_model(self):
         """Lazily create and share the query-side embedding model."""
